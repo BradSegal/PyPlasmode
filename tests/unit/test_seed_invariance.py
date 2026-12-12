@@ -1,4 +1,8 @@
-"""Verify that existing generation and truth outputs are bit-for-bit unchanged."""
+"""Check that existing calls still give the results that 1.2.1 gave for the same seed.
+
+Sampled rows, events and codes must match exactly. For decimals, a weighted sum must
+match to nine significant figures, because their last bits depend on the processor.
+"""
 
 import hashlib
 
@@ -10,14 +14,25 @@ import pyplasmode as ppm
 pytestmark = pytest.mark.unit
 
 
-def _digest(*arrays: np.ndarray) -> str:
-    hasher = hashlib.sha256()
-    for array in arrays:
-        contiguous = np.ascontiguousarray(array)
-        hasher.update(str(contiguous.dtype).encode())
-        hasher.update(str(contiguous.shape).encode())
-        hasher.update(contiguous.tobytes())
-    return hasher.hexdigest()
+def _fingerprint(*arrays: np.ndarray) -> tuple[str, float]:
+    """Return a hash of what must match exactly and a weighted sum of the decimals."""
+    exact = hashlib.sha256()
+    total = 0.0
+    for position, array in enumerate(arrays, 1):
+        exact.update(f"{array.dtype.kind}{array.shape}".encode())
+        if array.dtype.kind == "f":
+            finite = np.isfinite(array)
+            exact.update(finite.tobytes())
+            weights = np.cos(position * np.arange(array.size)).reshape(array.shape)
+            total += float(np.sum(weights[finite] * array[finite]))
+        else:
+            exact.update(array.astype(np.int64).tobytes())
+    return exact.hexdigest()[:16], total
+
+
+def _assert_unchanged(actual: tuple[str, float], expected: tuple[str, float]) -> None:
+    assert actual[0] == expected[0]
+    assert actual[1] == pytest.approx(expected[1], rel=1e-9, abs=1e-9)
 
 
 def _baseline_population() -> tuple[ppm.Population, ppm.FeatureSets]:
@@ -37,43 +52,43 @@ def _baseline_population() -> tuple[ppm.Population, ppm.FeatureSets]:
 
 
 @pytest.mark.parametrize(
-    ("spec", "expected_digest"),
+    ("spec", "expected"),
     [
         (
             ppm.BinaryOutcome(0.2, odds_ratio=2.2),
-            "5b8feb161acfb159e55ccfe078281a86585ee3eaf3c3eccf46a139c1e7ef1186",
+            ("fdf5b9528382c185", 23.630221397689073),
         ),
         (
             ppm.BinaryOutcome(0.15, risk_ratio=1.25),
-            "bab58e7f1574dba74a80fb3d6c1f51facd5165deb8ab5af07ca9fcdcd41ebb01",
+            ("87a1b929ffd90b0d", 23.630221397689073),
         ),
         (
             ppm.BinaryOutcome(0.3, risk_difference=0.04),
-            "97037c0273adc536573d1f0f218a7c2eb82ad4698d5d90151e1a3b75ecd40a40",
+            ("47dbdfff528bff76", 23.630221397689073),
         ),
         (
             ppm.BinaryOutcome(0.2, target_auc=0.75),
-            "65485b0226a00260888996dcd8ee3707260959adc62c6e7cdb745e8d29be3097",
+            ("40cc00ecb00ab778", 23.630221397689073),
         ),
         (
             ppm.ContinuousOutcome(50.0, 10.0, effect=4.0),
-            "0aa081a0647f7e0c64de368223a72652eea17c81e6a488103e8ce3a93ee8d389",
+            ("ccc3f4d4d615f6c6", 160.42828078165869),
         ),
         (
             ppm.ContinuousOutcome(50.0, 10.0, variance_explained=0.25),
-            "19f563ce793be1313815514d6a27ed5b5fe7a11889b245426d2d4798e21197b5",
+            ("ccc3f4d4d615f6c6", 188.32467784892168),
         ),
         (
             ppm.CountOutcome(2.5, rate_ratio=1.4, variance_to_mean=1.0),
-            "5971be409e6c8dda966e2005736623103423c957e644727dca6c8b30cd2b8f31",
+            ("62b7e37c9c879feb", 24.8505975961114),
         ),
         (
             ppm.CountOutcome(2.5, rate_ratio=1.4, variance_to_mean=2.0),
-            "213d20aca229511b1ba7d152dffd9acd150fde366b6f4713fc9ae36f338b550a",
+            ("65980a7470e14656", 24.8505975961114),
         ),
         (
             ppm.OrdinalOutcome(("low", "mid", "high"), (0.25, 0.5, 0.25), 1.8),
-            "6e02fe764604de5b6470aa1f99f48ed51d213db53a2fe6c768c6aee8ee8a1c66",
+            ("c2c5822405ee01fc", 23.630221397689073),
         ),
         (
             ppm.TimeToEventOutcome(
@@ -81,7 +96,7 @@ def _baseline_population() -> tuple[ppm.Population, ppm.FeatureSets]:
                 hazard_ratio=1.7,
                 censoring_risks={ppm.years(5): 0.05, ppm.years(10): 0.1},
             ),
-            "4e18155a959d9bbdcdb0472cc6d6c4e6524de29095881fa8e37e7d5be140ec93",
+            ("4511223639f502b1", 13301.218101446233),
         ),
         (
             ppm.TimeToEventOutcome(
@@ -89,11 +104,11 @@ def _baseline_population() -> tuple[ppm.Population, ppm.FeatureSets]:
                 target_auc=0.72,
                 censoring_risks={ppm.years(5): 0.05, ppm.years(10): 0.1},
             ),
-            "580925cf4133a51b5d0412a868d893bf9f28919b9a98ed68c99535f194061fce",
+            ("d47fad17a2b6efb0", 9592.122424613484),
         ),
     ],
 )
-def test_generate_is_bit_for_bit_unchanged(spec: ppm.OutcomeSpec, expected_digest: str) -> None:
+def test_generate_is_unchanged(spec: ppm.OutcomeSpec, expected: tuple[str, float]) -> None:
     population, _ = _baseline_population()
     result = ppm.generate(
         population,
@@ -125,10 +140,10 @@ def test_generate_is_bit_for_bit_unchanged(spec: ppm.OutcomeSpec, expected_diges
         )
     else:
         arrays = (result.X, result.truth.signal, result.source_indices, outcome.values)
-    assert _digest(*arrays) == expected_digest
+    _assert_unchanged(_fingerprint(*arrays), expected)
 
 
-def test_generate_partitioned_is_bit_for_bit_unchanged() -> None:
+def test_generate_partitioned_is_unchanged() -> None:
     population, _ = _baseline_population()
     partition = ppm.partition_population(
         population, training_fraction=0.6, validation_fraction=0.2, seed=19
@@ -144,7 +159,7 @@ def test_generate_partitioned_is_bit_for_bit_unchanged() -> None:
     assert isinstance(result.training.outcome, ppm.BinaryGeneratedOutcome)
     assert isinstance(result.validation.outcome, ppm.BinaryGeneratedOutcome)
     assert isinstance(result.evaluation.outcome, ppm.BinaryGeneratedOutcome)
-    actual = _digest(
+    actual = _fingerprint(
         result.training.X,
         result.training.truth.signal,
         result.training.outcome.values,
@@ -158,39 +173,37 @@ def test_generate_partitioned_is_bit_for_bit_unchanged() -> None:
         result.validation_source_indices,
         result.evaluation_source_indices,
     )
-    assert actual == "ee7c58f2766ce29e93436a36ed36acbdc4930fb677165c14180aabe14f461480"
+    _assert_unchanged(actual, ("c65d6f8cc30e6308", -24.319607033532016))
     assert result.training.truth.direct_features == ("c", "e")
 
 
 @pytest.mark.parametrize(
-    ("truth", "expected_digest"),
+    ("truth", "expected"),
     [
-        (ppm.NullTruth(), "5e8050cba01d155b6b1c345dfc4351e12e9c8dc9ae9f6725354e04d40a0fa9bf"),
+        (ppm.NullTruth(), ("fdf6b63fdd4679ee", 0.0)),
         (
             ppm.CorrelatedTruth(("g1", "g2"), weights=ppm.SampledWeights()),
-            "9cd46ce613ea7e19f0b96c2ad11c48fbaf14f5eb66ab33edbeaed1c400d6d971",
+            ("fdf6b63fdd4679ee", -10.907819679447622),
         ),
         (
             ppm.CorrelatedTruth(("g1", "g2"), signal_form="group_means"),
-            "866074fab605b42a8a4d2547f40e14d38e5852bc516c651500c666801cd2c6a1",
+            ("fdf6b63fdd4679ee", -8.185250392193868),
         ),
         (
             ppm.ModuleTruth("mod", weights=(2.0, -1.0, 0.5)),
-            "5c7677c6e24038204d365280627a91676e01dbd66077cbab8bc7be34631d6038",
+            ("fdf6b63fdd4679ee", -2.3332837016462387),
         ),
         (
             ppm.InteractionTruth(("a", "b"), operation="product"),
-            "5779a6ae722b6a0a395020026e13a443d7d8bdaeb4560a3b44aa45f8df91a34e",
+            ("fdf6b63fdd4679ee", -2.0862234409183875),
         ),
         (
             ppm.InteractionTruth(("a", "b"), operation="threshold", threshold=0.2),
-            "040af25ccf7678c4c38145e4eec6a104ee6c302d12669e7a6a2f05c9b0fc023e",
+            ("fdf6b63fdd4679ee", 0.1858254769818437),
         ),
     ],
 )
-def test_materialize_truth_is_bit_for_bit_unchanged(
-    truth: ppm.TruthSpec, expected_digest: str
-) -> None:
+def test_materialize_truth_is_unchanged(truth: ppm.TruthSpec, expected: tuple[str, float]) -> None:
     population, feature_sets = _baseline_population()
     materialized = ppm.materialize_truth(truth, population, seed=31, feature_sets=feature_sets)
-    assert _digest(materialized.signal) == expected_digest
+    _assert_unchanged(_fingerprint(materialized.signal), expected)
