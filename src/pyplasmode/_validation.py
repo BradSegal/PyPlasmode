@@ -27,3 +27,75 @@ def indices(values: ArrayLike, name: str) -> NDArray[np.int64]:
     if np.any(array > np.iinfo(np.int64).max):
         raise ValueError(f"{name} exceeds the supported index range")
     return np.array(array, dtype=np.int64, copy=True)
+
+
+_MIN_STANDARDIZED_STD = 1e-150
+_MIN_RELATIVE_STD = 1e-12
+
+
+def _precision_error(name: str, error_type: type[Exception]) -> Exception:
+    return error_type(
+        f"{name} cannot be standardised without losing precision; subtract a constant or rescale it"
+    )
+
+
+def standardized_ok(values: NDArray[np.float64], atol: float = 1e-12, rtol: float = 1e-10) -> bool:
+    """Return whether a 1D vector is finite with mean zero and unit standard deviation."""
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        return bool(
+            np.isfinite(values).all()
+            and abs(float(np.mean(values))) <= atol
+            and np.isclose(float(np.std(values)), 1.0, rtol=rtol, atol=atol)
+        )
+
+
+def check_standardizable(
+    values: NDArray[np.float64],
+    *,
+    name: str,
+    error_type: type[Exception] = ValueError,
+    reference_scale: float = 0.0,
+) -> tuple[NDArray[np.float64], float]:
+    """Refuse a non-constant 1D vector that loses precision under float64 standardisation."""
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        shifted = values - values[0]
+        spread = float(np.std(shifted))
+        peak = max(float(np.max(np.abs(values))), float(reference_scale))
+    if (
+        not np.isfinite(shifted).all()
+        or not np.isfinite(spread)
+        or not np.isfinite(peak)
+        or spread < _MIN_STANDARDIZED_STD
+        or spread <= _MIN_RELATIVE_STD * peak
+    ):
+        raise _precision_error(name, error_type)
+    return shifted, spread
+
+
+def standardize_1d(
+    values: NDArray[np.float64],
+    *,
+    name: str,
+    error_type: type[Exception] = ValueError,
+    reference_scale: float = 0.0,
+) -> tuple[NDArray[np.float64], float, float, float]:
+    """Standardise a finite 1D array, returning `(z, origin, center, scale)`."""
+    array = np.asarray(values, dtype=np.float64)
+    if array.ndim != 1 or not array.size or not np.isfinite(array).all():
+        raise error_type(f"{name} must be a finite non-empty one-dimensional array")
+    if np.all(array == array[0]):
+        return np.zeros_like(array), 0.0, float(array[0]), 0.0
+    shifted, spread = check_standardizable(
+        array, name=name, error_type=error_type, reference_scale=reference_scale
+    )
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        mean, scale = float(np.mean(array)), float(np.std(array))
+        if np.isfinite(mean) and np.isfinite(scale) and scale > 0.0:
+            z = (array - mean) / scale
+            if standardized_ok(z):
+                return z, 0.0, mean, scale
+        origin, center = float(array[0]), float(np.mean(shifted))
+        z = (shifted - center) / spread
+    if not standardized_ok(z, atol=1e-10, rtol=1e-8):
+        raise _precision_error(name, error_type)
+    return z, origin, center, spread

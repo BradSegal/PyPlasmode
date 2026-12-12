@@ -3,9 +3,10 @@
 ## Unreleased
 
 Five additions (sampled signal weights, weighted edge coverage, fixed population outcome laws,
-time-varying outcome laws and individual treatment effects), two numerical-precision fixes for
-ill-conditioned inputs, and documentation updates. Existing results on well-conditioned inputs are
-unchanged bit for bit; ill-conditioned feature columns and scores change as noted under Fixed.
+time-varying outcome laws and individual treatment effects), standardisation precision checks for
+ill-conditioned inputs, and documentation updates. Existing results on ordinary well-conditioned
+inputs match the previous release; ill-conditioned feature columns, interactions, weights and
+direct scores change as noted under Fixed.
 
 ### Added
 
@@ -49,17 +50,19 @@ unchanged bit for bit; ill-conditioned feature columns and scores change as note
 
 ### Fixed
 
-- Feature standardisation in `materialize_truth` now uses reference-shifted scaling when a
-  non-constant feature column loses precision under naive mean/SD subtraction (such as values near
-  `1.0` separated by `1 ULP`, where opposing equal-weighted features previously gave distorted
-  probabilities instead of `0.5`), and rejects collinear weighted combinations that cancel to
-  floating-point noise as constant. Well-conditioned feature matrices are unchanged bit for bit.
-- Outcome score standardisation in `generate_outcome` and `calibrate_outcome` now raises
-  `CalibrationError` (asking the caller to rescale) instead of returning miscalibrated moments or
-  silently collapsing distinct scores (such as values near `1.0` separated by `1 ULP` or `±1e-200`)
-  to zero variance; Gaussian calibration also raises `CalibrationError` when an extreme target mean
-  prevents representing the requested standard deviation in float64. Well-conditioned scores are
-  unchanged bit for bit.
+- Feature columns, interactions, combined signals and direct outcome scores are now checked
+  before scaling by one shared precision rule (`pyplasmode._validation.check_standardizable`).
+  Inputs that cannot be standardised in float64 without losing differences between rows (such as
+  values near `1.0` separated by `1 ULP`, `±1e-200`, `±1e200`, subnormal weights like `5e-324`,
+  constant-up-to-roundoff products, or collinear-cancelling weights) now raise `ValueError` or
+  `CalibrationError` naming the column or score and advising the caller to subtract a constant or
+  rescale, rather than returning distorted probabilities or miscalibrated moments.
+- Non-constant columns and scores with large constant offsets that retain precision (such as
+  `9,999` values at `20,000` and one at `20,001`) now subtract their first value before
+  standardising only when naive mean subtraction loses centring accuracy (`|mean(z)| > 1e-12`),
+  while ordinary well-conditioned inputs keep the exact previous standardisation. Gaussian
+  calibration also raises `CalibrationError` when an extreme target mean prevents representing
+  the requested standard deviation in float64.
 - The front page said a single-metric evaluator returns a number; it returns a result object
   with the number in `value`.
 - The prose for `evaluate_panel` named the panel and the reference in the opposite order to the

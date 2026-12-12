@@ -216,3 +216,92 @@ def test_sampled_weights_reject_bounds_that_could_give_a_zero_or_undefined_weigh
 ) -> None:
     with pytest.raises(ValueError, match="sampled weight"):
         SampledWeights(**arguments)
+
+
+@pytest.mark.unit
+def test_ill_conditioned_feature_interaction_and_weights_are_refused_with_guidance() -> None:
+    import pyplasmode as ppm
+
+    # 1-ULP feature column names the offending column and tells the caller how to fix it.
+    u = float(np.nextafter(1.0, 2.0))
+    pop_ulp = Population(np.array([[1.0, -1.0], [1.0, 1.0], [u, -1.0], [u, 1.0]]), ("a", "b"))
+    with pytest.raises(ValueError, match=r"feature 'a'.*subtract a constant or rescale"):
+        materialize_truth(SparseTruth(features=("a", "b")), pop_ulp, seed=0)
+
+    # Constant-up-to-roundoff product interaction is refused rather than amplified.
+    X_const_prod = np.array([[-1.0, 0.3], [1.0, 0.7], [-1.0, 0.3], [1.0, 0.7]])
+    with pytest.raises(ValueError, match=r"interaction signal.*subtract a constant or rescale"):
+        ppm.calibrate_temporal_population(
+            Population(X_const_prod, ("a", "b")),
+            periods=("A", "A", "B", "B"),
+            truth=InteractionTruth(("a", "b"), operation="product"),
+            period_specs=(
+                ppm.PeriodSpec("A", outcome=ppm.BinaryOutcome(probability=0.5, odds_ratio=3.0)),
+                ppm.PeriodSpec("B"),
+            ),
+            seed=0,
+        )
+
+    # Non-constant product interaction gives identical risks on identical periods.
+    X_var_prod = np.array([[-1.0, -1.0], [-1.0, 1.0], [1.0, -1.0], [1.0, 1.0]])
+    temp = ppm.calibrate_temporal_population(
+        Population(np.vstack((X_var_prod, X_var_prod)), ("a", "b")),
+        periods=("A",) * 4 + ("B",) * 4,
+        truth=InteractionTruth(("a", "b"), operation="product"),
+        period_specs=(
+            ppm.PeriodSpec("A", outcome=ppm.BinaryOutcome(probability=0.5, odds_ratio=3.0)),
+            ppm.PeriodSpec("B"),
+        ),
+        seed=0,
+    )
+    np.testing.assert_array_equal(temp.probabilities[:4], temp.probabilities[4:])
+
+    # Subnormal weight 5e-324 is refused instead of collapsing middle rows; normal scaling matches.
+    pop_seq = Population(np.array([[0.0], [1.0], [2.0], [3.0]]), ("x",))
+    with pytest.raises(ValueError, match=r"truth signal.*subtract a constant or rescale"):
+        materialize_truth(SparseTruth(features=("x",), weights=(5e-324,)), pop_seq, seed=0)
+    base = materialize_truth(SparseTruth(features=("x",), weights=(1.0,)), pop_seq, seed=0)
+    for factor in (1e-100, 1e-6, 1e6, 1e100):
+        scaled = materialize_truth(SparseTruth(features=("x",), weights=(factor,)), pop_seq, seed=0)
+        np.testing.assert_allclose(scaled.signal, base.signal, atol=1e-14)
+
+    # Collinear weighted cancellation is refused rather than amplifying float64 roundoff.
+    pop_col = Population(np.array([[0.3, 10.3], [0.7, 10.7]]), ("a", "b"))
+    with pytest.raises(ValueError, match=r"truth signal.*subtract a constant or rescale"):
+        materialize_truth(SparseTruth(features=("a", "b"), weights=(2.0, -2.0)), pop_col, seed=0)
+
+
+@pytest.mark.unit
+def test_ordinary_clinical_scales_pass_direct_and_temporal_calibration() -> None:
+    import pyplasmode as ppm
+
+    rng = np.random.default_rng(7)
+    clinical = {
+        "epoch_days_rare_step": np.array([20000.0] * 9999 + [20001.0]),
+        "epoch_days_ordinary": 20000.0 + rng.integers(-1000, 1000, size=500).astype(float),
+        "creatinine_mgdl": rng.uniform(0.6, 2.0, size=500),
+        "creatinine_umol": rng.uniform(53.0, 177.0, size=500),
+        "flag_1_in_10k": np.array([1.0] + [0.0] * 9999),
+        "income": rng.lognormal(10.5, 0.7, size=500),
+    }
+    for name, column in clinical.items():
+        binary_law = ppm.calibrate_outcome(ppm.BinaryOutcome(0.5, odds_ratio=3.0), column)
+        continuous_law = ppm.calibrate_outcome(
+            ppm.ContinuousOutcome(0.0, 15.0, effect=10.0), column
+        )
+        assert float(binary_law.probabilities.mean()) == pytest.approx(0.5, abs=1e-10)
+        assert float(continuous_law.means.mean()) == pytest.approx(0.0, abs=1e-10)
+
+        n = column.size
+        pop = Population(np.vstack((column[:, None], column[:, None])), (name,))
+        temporal = ppm.calibrate_temporal_population(
+            pop,
+            periods=("A",) * n + ("B",) * n,
+            truth=SparseTruth(features=(name,)),
+            period_specs=(
+                ppm.PeriodSpec("A", outcome=ppm.BinaryOutcome(0.5, odds_ratio=3.0)),
+                ppm.PeriodSpec("B"),
+            ),
+            seed=0,
+        )
+        np.testing.assert_array_equal(temporal.probabilities[:n], temporal.probabilities[n:])

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -235,67 +235,65 @@ class CalibratedTemporalPopulation:
                 return item
         raise KeyError(name)
 
+    def _scatter[LawT: OutcomeLaw](
+        self,
+        law_type: type[LawT],
+        label: str,
+        extract: Callable[[LawT], NDArray[np.float64] | float],
+    ) -> NDArray[np.float64]:
+        if not all(isinstance(item.outcome_law, law_type) for item in self.periods):
+            raise TypeError(label)
+        values = np.empty(self.sample_count, dtype=np.float64)
+        for item in self.periods:
+            assert isinstance(item.outcome_law, law_type)
+            values[item.row_indices] = extract(item.outcome_law)
+        values.setflags(write=False)
+        return values
+
     @property
     def probabilities(self) -> NDArray[np.float64]:
         """Return each patient's true event probability in their period (binary outcomes only)."""
-        if not all(isinstance(item.outcome_law, BinaryOutcomeLaw) for item in self.periods):
-            raise TypeError("probabilities are only defined for binary temporal outcome laws")
-        values = np.empty(self.sample_count, dtype=np.float64)
-        for item in self.periods:
-            assert isinstance(item.outcome_law, BinaryOutcomeLaw)
-            values[item.row_indices] = item.outcome_law.probabilities
-        values.setflags(write=False)
-        return values
+        return self._scatter(
+            BinaryOutcomeLaw,
+            "probabilities are only defined for binary temporal outcome laws",
+            lambda law: law.probabilities,
+        )
 
     @property
     def means(self) -> NDArray[np.float64]:
         """Return each patient's true conditional mean in their period (continuous outcomes)."""
-        if not all(isinstance(item.outcome_law, ContinuousOutcomeLaw) for item in self.periods):
-            raise TypeError("means are only defined for continuous temporal outcome laws")
-        values = np.empty(self.sample_count, dtype=np.float64)
-        for item in self.periods:
-            assert isinstance(item.outcome_law, ContinuousOutcomeLaw)
-            values[item.row_indices] = item.outcome_law.means
-        values.setflags(write=False)
-        return values
+        return self._scatter(
+            ContinuousOutcomeLaw,
+            "means are only defined for continuous temporal outcome laws",
+            lambda law: law.means,
+        )
 
     @property
     def residual_standard_deviations(self) -> NDArray[np.float64]:
         """Return each patient's conditional noise standard deviation (continuous outcomes)."""
-        if not all(isinstance(item.outcome_law, ContinuousOutcomeLaw) for item in self.periods):
-            raise TypeError(
-                "residual_standard_deviations are only defined for continuous temporal laws"
-            )
-        values = np.empty(self.sample_count, dtype=np.float64)
-        for item in self.periods:
-            assert isinstance(item.outcome_law, ContinuousOutcomeLaw)
-            values[item.row_indices] = item.outcome_law.residual_standard_deviation
-        values.setflags(write=False)
-        return values
+        return self._scatter(
+            ContinuousOutcomeLaw,
+            "residual_standard_deviations are only defined for continuous temporal laws",
+            lambda law: law.residual_standard_deviation,
+        )
 
     @property
     def expected_counts(self) -> NDArray[np.float64]:
         """Return each patient's true expected count in their period (count outcomes)."""
-        if not all(isinstance(item.outcome_law, CountOutcomeLaw) for item in self.periods):
-            raise TypeError("expected_counts are only defined for count temporal outcome laws")
-        values = np.empty(self.sample_count, dtype=np.float64)
-        for item in self.periods:
-            assert isinstance(item.outcome_law, CountOutcomeLaw)
-            values[item.row_indices] = item.outcome_law.expected_counts
-        values.setflags(write=False)
-        return values
+        return self._scatter(
+            CountOutcomeLaw,
+            "expected_counts are only defined for count temporal outcome laws",
+            lambda law: law.expected_counts,
+        )
 
     @property
     def exposure(self) -> NDArray[np.float64]:
         """Return each patient's exposure in population row order (count outcomes)."""
-        if not all(isinstance(item.outcome_law, CountOutcomeLaw) for item in self.periods):
-            raise TypeError("exposure is only defined for count temporal outcome laws")
-        values = np.empty(self.sample_count, dtype=np.float64)
-        for item in self.periods:
-            assert isinstance(item.outcome_law, CountOutcomeLaw)
-            values[item.row_indices] = item.outcome_law.exposure
-        values.setflags(write=False)
-        return values
+        return self._scatter(
+            CountOutcomeLaw,
+            "exposure is only defined for count temporal outcome laws",
+            lambda law: law.exposure,
+        )
 
     @property
     def categories(self) -> tuple[str, ...]:
@@ -329,30 +327,20 @@ class CalibratedTemporalPopulation:
         When periods use different `auc_horizon` values, entries correspond to different event
         horizons and should be evaluated within period rather than pooled directly.
         """
-        if not all(isinstance(item.outcome_law, SurvivalOutcomeLaw) for item in self.periods):
-            raise TypeError(
-                "auc_horizon_probabilities are only defined for survival temporal outcome laws"
-            )
-        values = np.empty(self.sample_count, dtype=np.float64)
-        for item in self.periods:
-            assert isinstance(item.outcome_law, SurvivalOutcomeLaw)
-            values[item.row_indices] = item.outcome_law.auc_horizon_probabilities
-        values.setflags(write=False)
-        return values
+        return self._scatter(
+            SurvivalOutcomeLaw,
+            "auc_horizon_probabilities are only defined for survival temporal outcome laws",
+            lambda law: law.auc_horizon_probabilities,
+        )
 
     @property
     def hazard_multipliers(self) -> NDArray[np.float64]:
         """Return each patient's hazard multiplier in their period (survival outcomes)."""
-        if not all(isinstance(item.outcome_law, SurvivalOutcomeLaw) for item in self.periods):
-            raise TypeError(
-                "hazard_multipliers are only defined for survival temporal outcome laws"
-            )
-        values = np.empty(self.sample_count, dtype=np.float64)
-        for item in self.periods:
-            assert isinstance(item.outcome_law, SurvivalOutcomeLaw)
-            values[item.row_indices] = item.outcome_law.hazard_multipliers
-        values.setflags(write=False)
-        return values
+        return self._scatter(
+            SurvivalOutcomeLaw,
+            "hazard_multipliers are only defined for survival temporal outcome laws",
+            lambda law: law.hazard_multipliers,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -545,121 +533,90 @@ def _draw_combined_temporal_outcome(
     )
     laws = tuple(item.outcome_law for item in calibrated.periods)
     size = selected.size
-    period_count_param = (("period_count", float(len(calibrated.periods))),)
+    period_count = (("period_count", float(len(calibrated.periods))),)
     first_law = laws[0]
+    draws = [
+        (
+            positions,
+            item.outcome_law,
+            draw_outcome(item.outcome_law, rng, indices=local_index[selected[positions]]),
+        )
+        for item in calibrated.periods
+        if (positions := np.flatnonzero(drawn_periods == item.period)).size
+    ]
 
     if isinstance(first_law, BinaryOutcomeLaw):
         values = np.empty(size, dtype=np.int8)
-        for item in calibrated.periods:
-            positions = np.flatnonzero(drawn_periods == item.period)
-            if not positions.size:
-                continue
-            drawn = draw_outcome(item.outcome_law, rng, indices=local_index[selected[positions]])
+        for positions, _, drawn in draws:
             assert isinstance(drawn, BinaryGeneratedOutcome)
             values[positions] = drawn.values
-        calibration = CalibrationResult(
+        cal = CalibrationResult(
             _combined_temporal_family(laws, "binary"),
-            period_count_param,
+            period_count,
             (),
             _oracle_auc(calibrated.probabilities[selected]),
             None,
         )
-        return BinaryGeneratedOutcome(values, calibration)
+        return BinaryGeneratedOutcome(values, cal)
 
     if isinstance(first_law, ContinuousOutcomeLaw):
         values_f = np.empty(size, dtype=np.float64)
-        for item in calibrated.periods:
-            positions = np.flatnonzero(drawn_periods == item.period)
-            if not positions.size:
-                continue
-            drawn = draw_outcome(item.outcome_law, rng, indices=local_index[selected[positions]])
+        for positions, _, drawn in draws:
             assert isinstance(drawn, ContinuousGeneratedOutcome)
             values_f[positions] = drawn.values
-        calibration = CalibrationResult(
-            _combined_temporal_family(laws, "continuous"),
-            period_count_param,
-            (),
-        )
-        return ContinuousGeneratedOutcome(values_f, calibration)
+        cal = CalibrationResult(_combined_temporal_family(laws, "continuous"), period_count, ())
+        return ContinuousGeneratedOutcome(values_f, cal)
 
     if isinstance(first_law, CountOutcomeLaw):
         counts = np.empty(size, dtype=np.int64)
         exposure = np.empty(size, dtype=np.float64)
-        for item in calibrated.periods:
-            positions = np.flatnonzero(drawn_periods == item.period)
-            if not positions.size:
-                continue
-            drawn = draw_outcome(item.outcome_law, rng, indices=local_index[selected[positions]])
+        for positions, _, drawn in draws:
             assert isinstance(drawn, CountGeneratedOutcome)
             counts[positions] = drawn.values
             exposure[positions] = drawn.exposure
-        calibration = CalibrationResult(
-            _combined_temporal_family(laws, "count"),
-            period_count_param,
-            (),
-        )
-        return CountGeneratedOutcome(counts, exposure, calibration)
+        cal = CalibrationResult(_combined_temporal_family(laws, "count"), period_count, ())
+        return CountGeneratedOutcome(counts, exposure, cal)
 
     if isinstance(first_law, OrdinalOutcomeLaw):
         codes = np.empty(size, dtype=np.int64)
-        for item in calibrated.periods:
-            positions = np.flatnonzero(drawn_periods == item.period)
-            if not positions.size:
-                continue
-            drawn = draw_outcome(item.outcome_law, rng, indices=local_index[selected[positions]])
+        for positions, _, drawn in draws:
             assert isinstance(drawn, OrdinalGeneratedOutcome)
             codes[positions] = drawn.codes
-        calibration = CalibrationResult(
-            _combined_temporal_family(laws, "ordinal"),
-            period_count_param,
-            (),
-        )
-        return OrdinalGeneratedOutcome(codes, first_law.categories, calibration)
+        cal = CalibrationResult(_combined_temporal_family(laws, "ordinal"), period_count, ())
+        return OrdinalGeneratedOutcome(codes, first_law.categories, cal)
 
     if isinstance(first_law, SurvivalOutcomeLaw):
         observed_time = np.empty(size, dtype=np.float64)
         event = np.empty(size, dtype=np.bool_)
         latent_event_time = np.empty(size, dtype=np.float64)
         censoring_time = np.empty(size, dtype=np.float64)
-        present_horizons: set[float] = set()
-        for item in calibrated.periods:
-            positions = np.flatnonzero(drawn_periods == item.period)
-            if not positions.size:
-                continue
-            assert isinstance(item.outcome_law, SurvivalOutcomeLaw)
-            present_horizons.add(item.outcome_law.spec.auc_horizon.days)
-            drawn = draw_outcome(item.outcome_law, rng, indices=local_index[selected[positions]])
-            assert isinstance(drawn, SurvivalGeneratedOutcome)
+        horizons: set[float] = set()
+        for positions, law, drawn in draws:
+            assert isinstance(law, SurvivalOutcomeLaw) and isinstance(
+                drawn, SurvivalGeneratedOutcome
+            )
+            horizons.add(law.spec.auc_horizon.days)
             observed_time[positions] = drawn.time
             event[positions] = drawn.event
             latent_event_time[positions] = drawn.latent_event_time
             censoring_time[positions] = drawn.censoring_time
-        survival_params: tuple[tuple[str, ParameterValue], ...]
-        if len(present_horizons) == 1:
-            horizon_days = next(iter(present_horizons))
-            survival_params = (
-                ("period_count", float(len(calibrated.periods))),
-                ("auc_horizon_days", horizon_days),
+        if len(horizons) == 1:
+            params: tuple[tuple[str, ParameterValue], ...] = (
+                *period_count,
+                ("auc_horizon_days", next(iter(horizons))),
             )
             pooled_auc = _oracle_auc(calibrated.auc_horizon_probabilities[selected])
         else:
-            survival_params = (
-                ("period_count", float(len(calibrated.periods))),
-                (
-                    "pooled_oracle_auc_reason",
-                    "selected periods use different auc_horizon values",
-                ),
+            params = (
+                *period_count,
+                ("pooled_oracle_auc_reason", "selected periods use different auc_horizon values"),
             )
             pooled_auc = None
-        calibration = CalibrationResult(
-            _combined_temporal_family(laws, "survival"),
-            survival_params,
-            (),
-            pooled_auc,
-            None,
+        cal = CalibrationResult(
+            _combined_temporal_family(laws, "survival"), params, (), pooled_auc, None
         )
         return SurvivalGeneratedOutcome(
-            observed_time, event, latent_event_time, censoring_time, calibration
+            observed_time, event, latent_event_time, censoring_time, cal
         )
 
     raise TypeError(f"unsupported temporal outcome law: {type(first_law).__name__}")

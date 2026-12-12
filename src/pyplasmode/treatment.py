@@ -62,9 +62,12 @@ class TreatmentEffect:
             outcomes).
         effect_log_odds: Signed slope of the treatment effect on the log-odds scale per standard
             deviation of the effect-modifier signal (binary outcomes only). Positive values raise
-            `logit(p1) - logit(p0)` as the modifier increases; negative values lower it. Defaults
-            to `0.0` (constant treatment odds ratio) when omitted. The resulting spread on the risk
-            scale is reported on the law and in `calibration["effect_standard_deviation"]`.
+            `logit(p1) - logit(p0)` as the modifier increases and negative values lower it; at
+            equal baseline risk this sets the risk-difference ordering, while baseline risk
+            scaling can still reverse `p1 - p0` ordering when the modifier correlates with `p0`.
+            Defaults to `0.0` (constant treatment odds ratio) when omitted. The resulting spread
+            on the risk scale is reported on the law and in
+            `calibration["effect_standard_deviation"]`.
         effect_standard_deviation: Target population standard deviation of individual treatment
             effects `SD(E[Y(1) - Y(0) | X])`, finite and non-negative (continuous outcomes only).
             Defaults to `0.0` when omitted.
@@ -376,10 +379,16 @@ def _calibrate_binary_potential_outcomes(
     baseline = calibrate_outcome(outcome, signal)
     assert isinstance(baseline, BinaryOutcomeLaw)
     p0 = baseline.probabilities
-    if np.any((p0 <= 0.0) | (p0 >= 1.0)):
-        raise CalibrationError(
-            "binary potential outcomes require untreated probabilities strictly inside (0, 1)"
-        )
+    raw_intercept = _float_param(baseline.calibration, "intercept")
+    raw_beta0 = _float_param(baseline.calibration, "signal_coefficient")
+    if baseline.calibration.family == "bernoulli_logit":
+        eta0 = raw_intercept + raw_beta0 * baseline.signal
+    else:
+        if np.any((p0 <= 0.0) | (p0 >= 1.0)):
+            raise CalibrationError(
+                "non-logit binary potential outcomes require untreated probabilities inside (0, 1)"
+            )
+        eta0 = np.asarray(np.log(p0) - np.log1p(-p0), dtype=np.float64)
     p0_mean = float(np.mean(p0))
     baseline_prob = float(outcome.probability)
     min_effect = -baseline_prob
@@ -390,13 +399,6 @@ def _calibrate_binary_potential_outcomes(
             f"average_effect {treatment.average_effect:g} is outside the attainable range "
             f"({min_effect:g}, {max_effect:g}) at baseline probability {baseline_prob:g}"
         )
-
-    raw_intercept = _float_param(baseline.calibration, "intercept")
-    raw_beta0 = _float_param(baseline.calibration, "signal_coefficient")
-    if baseline.calibration.family == "bernoulli_logit":
-        eta0 = raw_intercept + raw_beta0 * baseline.signal
-    else:
-        eta0 = np.asarray(np.log(p0) - np.log1p(-p0), dtype=np.float64)
 
     if treatment.average_effect == 0.0 and beta_effect == 0.0:
         gamma0 = 0.0
@@ -435,7 +437,6 @@ def _calibrate_binary_potential_outcomes(
         ("baseline_signal_coefficient", raw_beta0),
         ("treated_intercept_shift", gamma0),
         ("effect_log_odds", beta_effect),
-        ("effect_signal_coefficient", beta_effect),
     ]
     with np.errstate(over="ignore", under="ignore"):
         odds_ratio = float(np.exp(beta_effect))

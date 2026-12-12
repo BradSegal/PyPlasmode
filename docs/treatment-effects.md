@@ -16,9 +16,11 @@ a `TreatmentEffect`:
   units for continuous outcomes.
 - **`effect_log_odds`** (binary only): the signed slope of the treatment effect on the log-odds
   scale (`logit(p1) - logit(p0) = gamma0 + effect_log_odds * z_effect`), per standard deviation of
-  `effect_truth`. Its sign states directly who benefits more: positive values raise treatment
-  log-odds as `effect_truth` rises, and negative values lower it. Omitting it defaults to `0.0`
-  (a constant treatment odds ratio). The resulting spread on the risk scale is reported in
+  `effect_truth`. Positive values raise treatment log-odds as `effect_truth` rises and negative
+  values lower it; at equal baseline risk the sign states who benefits more on the risk scale,
+  whereas when `effect_truth` varies with baseline risk `p0`, baseline risk scaling can still move
+  the risk difference `p1 - p0` in the opposite direction at small slopes. Omitting it defaults to
+  `0.0` (a constant treatment odds ratio). The resulting spread on the risk scale is reported in
   `effect_standard_deviation` and `calibration["effect_standard_deviation"]`.
 - **`effect_standard_deviation`** (continuous only): the target population standard deviation
   (zero or positive) of the individual conditional effects `tau_i = E[Y_i(1) - Y_i(0) | X_i]`.
@@ -127,16 +129,19 @@ standardised effect-modifier score (`effect_truth.signal`, or zeros when null).
   `residual_sd = sqrt(standard_deviation**2 - effect**2)`. Individual treatment effects are
   `tau_i = average_effect + effect_standard_deviation * z_effect_i`, treated conditional means are
   `mu1_i = mu0_i + tau_i`, and both potential outcomes share `residual_sd`.
-- **Binary.** Untreated probabilities `p0_i` in `(0, 1)` come from calibrating `BinaryOutcome` on
-  `z0`, with baseline log-odds `eta0_i = logit(p0_i)`. Treated probabilities follow
-  `p1_i = expit(eta0_i + gamma0 + effect_log_odds * z_effect_i)`, which keeps every `p1_i`
-  strictly inside `(0, 1)`. For the supplied `effect_log_odds`, calibration solves the unique
-  shift `gamma0` so `mean(p1 - p0) = average_effect`; if `average_effect` lies outside the
-  attainable range `(-probability, 1 - probability)` or cannot be reached numerically at that
-  slope, calibration raises `CalibrationError` stating the attainable range. The resulting spread
-  `std(p1 - p0)` on the risk scale is reported in `effect_standard_deviation` and
-  `calibration["effect_standard_deviation"]`. Because `effect_log_odds` acts on the treatment
-  log-odds (`logit(p1) - logit(p0)`), its sign states the direction of modification at fixed
-  baseline risk; when `z_effect` correlates with baseline risk `p0`, baseline risk scaling can
-  still cause the absolute risk difference `p1 - p0` to move in the opposite direction at small
-  slopes.
+- **Binary.** Untreated probabilities `p0_i` come from calibrating `BinaryOutcome` on `z0`, with
+  baseline log-odds `eta0_i` (`intercept + signal_coefficient * z0_i` for logistic baselines, or
+  `logit(p0_i)` for `risk_ratio` and `risk_difference` baselines, which require every `p0_i`
+  inside `(0, 1)`). Treated probabilities follow
+  `p1_i = expit(eta0_i + gamma0 + effect_log_odds * z_effect_i)` in `[0, 1]`: mathematically inside
+  `(0, 1)`, though extreme log-odds—such as a rare indicator scaled to unit standard deviation—can
+  round `p0_i` or `p1_i` to `0.0` or `1.0` in float64. For the supplied `effect_log_odds`,
+  calibration solves the unique shift `gamma0` so `mean(p1 - p0) = average_effect`; if
+  `average_effect` lies outside the attainable range `(-probability, 1 - probability)` or cannot
+  be reached numerically at that slope, calibration raises `CalibrationError` stating the
+  attainable range. The resulting spread `std(p1 - p0)` on the risk scale is reported in
+  `effect_standard_deviation` and `calibration["effect_standard_deviation"]`. Because
+  `effect_log_odds` acts on the treatment log-odds (`logit(p1) - logit(p0)`), its sign states the
+  direction of modification at fixed baseline risk; when `z_effect` correlates with baseline risk
+  `p0`, baseline risk scaling can still cause the absolute risk difference `p1 - p0` to move in
+  the opposite direction at small slopes.

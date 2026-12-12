@@ -343,3 +343,35 @@ def test_comonotonic_coupling_is_conditional_and_allows_population_rank_reversal
     assert drawn.untreated[0] > drawn.untreated[1]
     assert drawn.treated[0] < drawn.treated[1]
     np.testing.assert_allclose(drawn.treated - drawn.untreated, drawn.individual_effects)
+
+
+def test_rare_binary_modifier_rounding_to_one_remains_valid_across_couplings() -> None:
+    flag = np.zeros(10_000)
+    flag[0] = 1.0
+    sig = np.random.default_rng(0).normal(size=10_000)
+    for coupling in ("comonotonic", "independent", "countermonotonic"):
+        law = ppm.calibrate_potential_outcomes(
+            ppm.BinaryOutcome(0.5, odds_ratio=3.0),
+            ppm.TreatmentEffect(average_effect=0.0, effect_log_odds=0.5, coupling=coupling),
+            sig,
+            flag,
+        )
+        assert law.average_effect == pytest.approx(0.0, abs=1e-10)
+        assert np.all((law.treated_probabilities >= 0.0) & (law.treated_probabilities <= 1.0))
+        assert law.treated_probabilities[0] == 1.0
+        np.testing.assert_array_equal(
+            law.individual_effects, law.treated_probabilities - law.untreated_probabilities
+        )
+        drawn = ppm.draw_potential_outcomes(law, np.random.default_rng(1))
+        assert drawn.treated[0] == 1
+
+    # Positive log-odds slope can still yield a more negative risk difference at higher p0.
+    scores = np.array([-1.0, 1.0])
+    small_pos = ppm.calibrate_potential_outcomes(
+        ppm.BinaryOutcome(0.2, risk_difference=0.1),
+        ppm.TreatmentEffect(average_effect=-0.05, effect_log_odds=float(np.log(1.1))),
+        scores,
+        scores,
+    )
+    assert small_pos.individual_effects[0] == pytest.approx(-0.03745, abs=1e-4)
+    assert small_pos.individual_effects[1] == pytest.approx(-0.06255, abs=1e-4)

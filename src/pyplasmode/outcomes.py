@@ -13,6 +13,7 @@ from scipy.optimize import brentq
 from scipy.special import expit
 
 from pyplasmode._validation import indices as integer_indices
+from pyplasmode._validation import standardize_1d
 
 type ParameterValue = float | str | tuple[float, ...]
 
@@ -670,30 +671,8 @@ type OutcomeLaw = (
 
 
 def _signal_stats(values: NDArray[np.float64]) -> tuple[NDArray[np.float64], float, float]:
-    signal = np.asarray(values, dtype=np.float64)
-    if signal.ndim != 1 or not signal.size or not np.isfinite(signal).all():
-        raise CalibrationError("signal must be a finite non-empty one-dimensional array")
-    if np.all(signal == signal[0]):
-        return np.zeros_like(signal), float(signal[0]), 0.0
-    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
-        center = float(np.mean(signal))
-        spread = float(np.std(signal))
-        if not np.isfinite(center) or not np.isfinite(spread) or spread == 0.0:
-            raise CalibrationError(
-                "signal is too poorly scaled to standardise without losing precision; "
-                "rescale the signal before calibration"
-            )
-        z = (signal - center) / spread
-        if (
-            not np.isfinite(z).all()
-            or not np.isclose(float(np.mean(z)), 0.0, atol=1e-10)
-            or not np.isclose(float(np.std(z)), 1.0, rtol=1e-8, atol=1e-10)
-        ):
-            raise CalibrationError(
-                "signal is too poorly scaled to standardise without losing precision; "
-                "rescale the signal before calibration"
-            )
-    return z, center, spread
+    z, origin, center, scale = standardize_1d(values, name="signal", error_type=CalibrationError)
+    return z, origin + center, scale
 
 
 def _signal(values: NDArray[np.float64]) -> NDArray[np.float64]:
