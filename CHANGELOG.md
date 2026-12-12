@@ -2,11 +2,29 @@
 
 ## Unreleased
 
-Two additions (sampled signal weights and a graph-evaluator field); otherwise documentation.
-Existing results are unchanged.
+Five additions (sampled signal weights, weighted edge coverage, fixed population outcome laws,
+time-varying outcome laws and individual treatment effects); otherwise documentation. Existing
+results are unchanged.
 
 ### Added
 
+- Fixed calibrated laws for repeated studies: `calibrate_outcome` and `draw_outcome` (returning
+  typed `OutcomeLaw` objects with per-row true probabilities, means, expected counts, category
+  probabilities or survival risks), plus `calibrate_population` and `draw_plasmode` to calibrate
+  a population once and draw repeated studies from the same frozen law without recalibrating.
+  `sample_population` and the fixed-law draw functions also accept optional non-negative row
+  `weights` for case-mix reweighting.
+- Time-varying outcome laws: `assign_periods`, `PeriodSpec`, `CalibratedPeriod`,
+  `CalibratedTemporalPopulation`, `TemporalPlasmode`, `calibrate_temporal_population` and
+  `draw_temporal_plasmode`. Each period is calibrated once and held fixed, supporting moving
+  overall rates, weakening or shifted generating signals, and pure covariate-shift transport when
+  a subsequent period omits `outcome`.
+- Individual treatment effects: `TreatmentEffect`, `PotentialOutcomeCoupling`,
+  `calibrate_potential_outcomes`, `draw_potential_outcomes`, `calibrate_treatment_population` and
+  `draw_treatment_plasmode` for binary and continuous outcomes, with separate risk (`truth`) and
+  effect-modifier (`effect_truth`) signals, observable average effect and heterogeneity targets,
+  and explicit `"comonotonic"`, `"independent"` or `"countermonotonic"` joint coupling between
+  each patient's two potential outcomes.
 - `SampledWeights` draws the weights of a sparse, correlated or distributed signal from the seed:
   sizes evenly between two bounds, with positive or random signs. Pass it as `weights=` to test
   recovery when generating features differ in importance. It also works with

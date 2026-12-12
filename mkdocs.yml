@@ -11,6 +11,8 @@ nav:
   - Methods: methods.md
   - Generating signals: truths.md
   - Outcomes: outcomes.md
+  - Outcome laws over time: temporal.md
+  - Individual treatment effects: treatment-effects.md
   - Evaluation: evaluation.md
   - Metrics: metrics.md
   - AUC calibration: calibration.md

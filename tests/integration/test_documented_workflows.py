@@ -16,6 +16,8 @@ from sklearn.pipeline import Pipeline
         "README",
         "tutorial",
         "outcomes",
+        "temporal",
+        "treatment-effects",
         "structures-and-extensions",
         "evaluation",
         "metrics",
@@ -41,6 +43,14 @@ def test_documented_workflow(page: str) -> None:
     elif page == "outcomes":
         assert namespace["binary"].values.shape == (10_000,)
         assert namespace["survival"].time.shape == (10_000,)
+    elif page == "temporal":
+        assert namespace["temporal"].probabilities.shape == (6_000,)
+        assert namespace["study"].X.shape == (1_500, 4)
+    elif page == "treatment-effects":
+        assert namespace["binary_law"].individual_effects.shape == (5_000,)
+        assert namespace["cont_study"].outcome.treated.shape == (2_000,)
+    elif page == "methods":
+        assert namespace["study_1"].outcome.calibration == namespace["study_2"].outcome.calibration
     elif page == "structures-and-extensions":
         assert namespace["alignment"].unmapped == ("G",)
     elif page == "evaluation":

@@ -102,9 +102,56 @@ two fields.
 To compare a method across populations, such as two cohorts, call `generate` once per population
 with the same effect. Each call standardises the score and calibrates the baseline on its own
 rows, so the effect is per standard deviation of that population's score; with `target_auc`, each
-call also solves its own effect ([AUC calibration](calibration.md#what-is-solved)). To apply one
-fixed generating model to several populations, compute the score and draw the outcomes in your
-own code.
+call also solves its own effect ([AUC calibration](calibration.md#what-is-solved)).
+
+## Fixed laws for repeated studies
+
+Each call to `generate` standardises the generating score and calibrates the outcome model on its
+own sampled rows, so the solved intercept and effect (for `target_auc`) move slightly from one
+replicate to the next. When repeated studies must share one fixed population truth, calibrate once
+and draw studies from the frozen law:
+
+1. `calibrate_population` materialises the generating score and calibrates the outcome model once
+   on the full `Population`, returning a `CalibratedPopulation` whose `outcome_law` holds every
+   row's exact conditional truth (for example `probabilities` for binary outcomes or `means` for
+   continuous outcomes).
+2. `draw_plasmode` draws as many studies as needed from that fixed law — by `sample_size`
+   (uniformly or with row `weights`), or on explicit `indices` — without recalibrating or
+   filtering draws through `RealizationError`.
+
+At the score level, `calibrate_outcome` and `draw_outcome` provide the same two-step split for any
+score vector.
+
+```python
+fixed_population = ppm.Population(
+    np.random.default_rng(7).normal(size=(2_000, 4)), ("A", "B", "C", "D")
+)
+fixed_law = ppm.calibrate_population(
+    fixed_population,
+    truth=ppm.SparseTruth(features=("A", "B")),
+    outcome=ppm.BinaryOutcome(probability=0.15, target_auc=0.80),
+    seed=0,
+)
+study_1 = ppm.draw_plasmode(fixed_law, sample_size=500, seed=1)
+study_2 = ppm.draw_plasmode(fixed_law, sample_size=500, seed=2)
+print(
+    round(float(fixed_law.outcome_law.probabilities.mean()), 3),
+    round(fixed_law.calibration["odds_ratio"], 2),
+)
+print(study_1.outcome.calibration == study_2.outcome.calibration)
+print(
+    round(float(study_1.outcome.values.mean()), 3),
+    round(float(study_2.outcome.values.mean()), 3),
+)
+# 0.15 3.68
+# True
+# 0.166 0.152
+```
+
+Both studies draw from the same solved odds ratio (3.68) and the same per-row probabilities in
+`fixed_law.outcome_law.probabilities`; only the sampled patients and their Bernoulli realisations
+change from draw to draw. For laws that change across periods, see
+[Outcome laws over time](temporal.md).
 
 ## Signal construction
 

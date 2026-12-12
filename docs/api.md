@@ -38,6 +38,14 @@ not occur by the last risk time.
 
 ::: pyplasmode.outcomes
 
+## Outcome laws over time
+
+::: pyplasmode.temporal
+
+## Individual treatment effects
+
+::: pyplasmode.treatment
+
 ## Feature sets and graphs
 
 ::: pyplasmode.structures
