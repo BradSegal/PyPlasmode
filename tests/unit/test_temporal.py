@@ -488,6 +488,22 @@ def test_gaussian_transport_accepts_integer_mean_and_recomputes_period_variance_
     assert temporal.period_calibrations["C"]["source_variance_explained"] == pytest.approx(0.36)
 
 
+@pytest.mark.parametrize("extreme", [1e155, 1e308])
+def test_gaussian_transport_refuses_overflowing_variance_and_infinite_means(extreme: float) -> None:
+    population = ppm.Population(np.array([[-1.0], [1.0], [-extreme], [extreme]]), ("x",))
+    with pytest.raises(ppm.CalibrationError, match="not finite"):
+        ppm.calibrate_temporal_population(
+            population,
+            periods=("A", "A", "B", "B"),
+            truth=ppm.SparseTruth(features=("x",)),
+            period_specs=(
+                ppm.PeriodSpec("A", outcome=ppm.ContinuousOutcome(10.0, 5.0, effect=3.0)),
+                ppm.PeriodSpec("B"),
+            ),
+            seed=0,
+        )
+
+
 @pytest.mark.parametrize(
     "bad_periods",
     [

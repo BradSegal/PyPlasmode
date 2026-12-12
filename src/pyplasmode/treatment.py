@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Literal, overload
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
-from scipy.optimize import brentq, minimize_scalar
 from scipy.special import expit
 
 from pyplasmode._validation import integer
@@ -62,43 +60,37 @@ class TreatmentEffect:
         average_effect: Target population mean of individual treatment effects
             `E[Y(1) - Y(0)]` (risk difference for binary outcomes; mean difference for continuous
             outcomes).
+        effect_log_odds: Signed slope of the treatment effect on the log-odds scale per standard
+            deviation of the effect-modifier signal (binary outcomes only). Positive values raise
+            `logit(p1) - logit(p0)` as the modifier increases; negative values lower it. Defaults
+            to `0.0` (constant treatment odds ratio) when omitted. The resulting spread on the risk
+            scale is reported on the law and in `calibration["effect_standard_deviation"]`.
         effect_standard_deviation: Target population standard deviation of individual treatment
-            effects `SD(E[Y(1) - Y(0) | X])`, finite and non-negative. Works for both binary and
-            continuous outcomes. For binary outcomes, searches non-negative treatment log-odds
-            slopes in `[0, 8]` and chooses the smallest non-negative solution when multiple roots
-            exist. Mutually exclusive with `effect_odds_ratio`.
-        effect_odds_ratio: Positive finite multiplier on the treatment odds ratio per standard
-            deviation of the effect-modifier signal (binary outcomes only). A ratio above one
-            raises the treatment log-odds at fixed baseline risk; when the modifier correlates
-            with baseline risk, absolute risk differences may still move in the opposite direction
-            at small positive slopes. Mutually exclusive with `effect_standard_deviation`. When
-            both heterogeneity fields are `None`, continuous outcomes have zero effect spread and
-            binary outcomes have a constant treatment odds ratio (`effect_odds_ratio = 1.0`).
+            effects `SD(E[Y(1) - Y(0) | X])`, finite and non-negative (continuous outcomes only).
+            Defaults to `0.0` when omitted.
         coupling: Joint assumption linking `(Y_i(0), Y_i(1))` for the same patient.
     """
 
     average_effect: float
+    effect_log_odds: float | None = None
     effect_standard_deviation: float | None = None
-    effect_odds_ratio: float | None = None
     coupling: PotentialOutcomeCoupling = "comonotonic"
 
     def __post_init__(self) -> None:
         if not np.isfinite(self.average_effect):
             raise OutcomeSpecificationError("average_effect must be finite")
-        if self.effect_standard_deviation is not None and self.effect_odds_ratio is not None:
+        if self.effect_log_odds is not None and self.effect_standard_deviation is not None:
             raise OutcomeSpecificationError(
-                "specify at most one of effect_standard_deviation or effect_odds_ratio"
+                "specify at most one of effect_log_odds or effect_standard_deviation"
             )
+        if self.effect_log_odds is not None and not np.isfinite(self.effect_log_odds):
+            raise OutcomeSpecificationError("effect_log_odds must be finite")
         if self.effect_standard_deviation is not None and (
             not np.isfinite(self.effect_standard_deviation) or self.effect_standard_deviation < 0.0
         ):
             raise OutcomeSpecificationError(
                 "effect_standard_deviation must be finite and non-negative"
             )
-        if self.effect_odds_ratio is not None and (
-            not np.isfinite(self.effect_odds_ratio) or self.effect_odds_ratio <= 0.0
-        ):
-            raise OutcomeSpecificationError("effect_odds_ratio must be finite and positive")
         if self.coupling not in {"comonotonic", "independent", "countermonotonic"}:
             raise OutcomeSpecificationError(
                 "coupling must be comonotonic, independent or countermonotonic"
@@ -112,13 +104,13 @@ class BinaryPotentialOutcomesLaw:
     Attributes:
         outcome: Baseline (untreated) binary outcome specification.
         treatment: Treatment-effect and coupling specification.
-        calibration: Combined calibration parameters, including coupling and effect spread.
+        calibration: Combined calibration parameters, including coupling and resulting risk-scale
+            effect spread.
         baseline_calibration: Calibration result of the untreated outcome model.
         signal: Read-only standardised baseline risk score.
         effect_signal: Read-only standardised effect-modifier score.
         untreated_probabilities: Read-only `P(Y_i(0) = 1 | X_i)` for every row.
         treated_probabilities: Read-only `P(Y_i(1) = 1 | X_i)` for every row.
-        individual_effects: Read-only `P(Y_i(1) = 1 | X_i) - P(Y_i(0) = 1 | X_i)` for every row.
         coupling: Joint assumption linking `(Y_i(0), Y_i(1))`.
     """
 
@@ -130,7 +122,6 @@ class BinaryPotentialOutcomesLaw:
     effect_signal: NDArray[np.float64]
     untreated_probabilities: NDArray[np.float64]
     treated_probabilities: NDArray[np.float64]
-    individual_effects: NDArray[np.float64]
     coupling: PotentialOutcomeCoupling
 
     def __post_init__(self) -> None:
@@ -138,7 +129,21 @@ class BinaryPotentialOutcomesLaw:
         object.__setattr__(self, "effect_signal", _readonly(self.effect_signal))
         object.__setattr__(self, "untreated_probabilities", _readonly(self.untreated_probabilities))
         object.__setattr__(self, "treated_probabilities", _readonly(self.treated_probabilities))
-        object.__setattr__(self, "individual_effects", _readonly(self.individual_effects))
+
+    @property
+    def individual_effects(self) -> NDArray[np.float64]:
+        """Return each patient's true risk difference `treated - untreated`."""
+        return _readonly(self.treated_probabilities - self.untreated_probabilities)
+
+    @property
+    def average_effect(self) -> float:
+        """Return the population mean of `individual_effects`."""
+        return float(np.mean(self.treated_probabilities - self.untreated_probabilities))
+
+    @property
+    def effect_standard_deviation(self) -> float:
+        """Return the resulting population standard deviation of `individual_effects`."""
+        return float(np.std(self.treated_probabilities - self.untreated_probabilities))
 
     @property
     def sample_count(self) -> int:
@@ -159,7 +164,6 @@ class ContinuousPotentialOutcomesLaw:
         effect_signal: Read-only standardised effect-modifier score.
         untreated_means: Read-only `E[Y_i(0) | X_i]` for every row.
         treated_means: Read-only `E[Y_i(1) | X_i]` for every row.
-        individual_effects: Read-only `E[Y_i(1) - Y_i(0) | X_i]` for every row.
         residual_standard_deviation: Conditional Gaussian noise standard deviation shared by both
             potential outcomes.
         coupling: Joint assumption linking `(Y_i(0), Y_i(1))`.
@@ -173,7 +177,6 @@ class ContinuousPotentialOutcomesLaw:
     effect_signal: NDArray[np.float64]
     untreated_means: NDArray[np.float64]
     treated_means: NDArray[np.float64]
-    individual_effects: NDArray[np.float64]
     residual_standard_deviation: float
     coupling: PotentialOutcomeCoupling
 
@@ -182,7 +185,21 @@ class ContinuousPotentialOutcomesLaw:
         object.__setattr__(self, "effect_signal", _readonly(self.effect_signal))
         object.__setattr__(self, "untreated_means", _readonly(self.untreated_means))
         object.__setattr__(self, "treated_means", _readonly(self.treated_means))
-        object.__setattr__(self, "individual_effects", _readonly(self.individual_effects))
+
+    @property
+    def individual_effects(self) -> NDArray[np.float64]:
+        """Return each patient's true conditional effect `treated_means - untreated_means`."""
+        return _readonly(self.treated_means - self.untreated_means)
+
+    @property
+    def average_effect(self) -> float:
+        """Return the population mean of `individual_effects`."""
+        return float(np.mean(self.treated_means - self.untreated_means))
+
+    @property
+    def effect_standard_deviation(self) -> float:
+        """Return the population standard deviation of `individual_effects`."""
+        return float(np.std(self.treated_means - self.untreated_means))
 
     @property
     def sample_count(self) -> int:
@@ -202,7 +219,6 @@ class BinaryPotentialOutcomes:
         treated: Read-only binary outcomes `Y(1)` with treatment.
         untreated_probabilities: Read-only true `P(Y_i(0) = 1 | X_i)` in row order.
         treated_probabilities: Read-only true `P(Y_i(1) = 1 | X_i)` in row order.
-        individual_effects: Read-only true risk differences `p1 - p0` in row order.
         coupling: Joint assumption linking `(Y_i(0), Y_i(1))`.
         calibration: Calibration parameters of the fixed law.
     """
@@ -211,7 +227,6 @@ class BinaryPotentialOutcomes:
     treated: NDArray[np.int8]
     untreated_probabilities: NDArray[np.float64]
     treated_probabilities: NDArray[np.float64]
-    individual_effects: NDArray[np.float64]
     coupling: PotentialOutcomeCoupling
     calibration: CalibrationResult
 
@@ -220,7 +235,11 @@ class BinaryPotentialOutcomes:
         object.__setattr__(self, "treated", _readonly(self.treated))
         object.__setattr__(self, "untreated_probabilities", _readonly(self.untreated_probabilities))
         object.__setattr__(self, "treated_probabilities", _readonly(self.treated_probabilities))
-        object.__setattr__(self, "individual_effects", _readonly(self.individual_effects))
+
+    @property
+    def individual_effects(self) -> NDArray[np.float64]:
+        """Return each drawn row's true risk difference `treated - untreated`."""
+        return _readonly(self.treated_probabilities - self.untreated_probabilities)
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,7 +251,6 @@ class ContinuousPotentialOutcomes:
         treated: Read-only outcomes `Y(1)` with treatment.
         untreated_means: Read-only true conditional means `E[Y_i(0) | X_i]` in row order.
         treated_means: Read-only true conditional means `E[Y_i(1) | X_i]` in row order.
-        individual_effects: Read-only true conditional effects `mu1 - mu0` in row order.
         coupling: Joint assumption linking `(Y_i(0), Y_i(1))`.
         calibration: Calibration parameters of the fixed law.
     """
@@ -241,7 +259,6 @@ class ContinuousPotentialOutcomes:
     treated: NDArray[np.float64]
     untreated_means: NDArray[np.float64]
     treated_means: NDArray[np.float64]
-    individual_effects: NDArray[np.float64]
     coupling: PotentialOutcomeCoupling
     calibration: CalibrationResult
 
@@ -250,7 +267,11 @@ class ContinuousPotentialOutcomes:
         object.__setattr__(self, "treated", _readonly(self.treated))
         object.__setattr__(self, "untreated_means", _readonly(self.untreated_means))
         object.__setattr__(self, "treated_means", _readonly(self.treated_means))
-        object.__setattr__(self, "individual_effects", _readonly(self.individual_effects))
+
+    @property
+    def individual_effects(self) -> NDArray[np.float64]:
+        """Return each drawn row's true conditional effect `treated_means - untreated_means`."""
+        return _readonly(self.treated_means - self.untreated_means)
 
 
 type GeneratedPotentialOutcomes = BinaryPotentialOutcomes | ContinuousPotentialOutcomes
@@ -283,6 +304,16 @@ class CalibratedTreatmentPopulation:
     def individual_effects(self) -> NDArray[np.float64]:
         """Return each patient's true conditional treatment effect."""
         return self.outcome_law.individual_effects
+
+    @property
+    def average_effect(self) -> float:
+        """Return the population mean of `individual_effects`."""
+        return self.outcome_law.average_effect
+
+    @property
+    def effect_standard_deviation(self) -> float:
+        """Return the population standard deviation of `individual_effects`."""
+        return self.outcome_law.effect_standard_deviation
 
     @property
     def coupling(self) -> PotentialOutcomeCoupling:
@@ -325,144 +356,23 @@ class TreatmentPlasmode:
     sampling_method: SamplingMethod
 
 
-def _treated_binary_probabilities(
-    eta0: NDArray[np.float64],
-    z_effect: NDArray[np.float64],
-    beta_effect: float,
-    treated_target: float,
-) -> tuple[float, NDArray[np.float64]]:
-    offset = eta0 + beta_effect * z_effect
-    gamma0 = _logit_intercept(offset, treated_target)
-    return gamma0, expit(gamma0 + offset)
-
-
-def _find_extremum(
-    func: Callable[[float], float],
-    lo: float,
-    hi: float,
-    *,
-    minimize: bool,
-) -> tuple[float, float]:
-    """Locate a 1D extremum on [lo, hi] to near machine precision."""
-    objective = func if minimize else (lambda x: -func(x))
-    opt = minimize_scalar(objective, bounds=(lo, hi), method="bounded", options={"xatol": 1e-12})
-    center = float(opt.x)
-    # Polish past SciPy's sqrt(eps) Brent tolerance using golden-section search.
-    left = max(lo, center - 1e-6)
-    right = min(hi, center + 1e-6)
-    phi = (np.sqrt(5.0) - 1.0) / 2.0
-    x1 = right - phi * (right - left)
-    x2 = left + phi * (right - left)
-    f1 = objective(x1)
-    f2 = objective(x2)
-    for _ in range(40):
-        if f1 < f2:
-            right = x2
-            x2, f2 = x1, f1
-            x1 = right - phi * (right - left)
-            f1 = objective(x1)
-        else:
-            left = x1
-            x1, f1 = x2, f2
-            x2 = left + phi * (right - left)
-            f2 = objective(x2)
-    best_x = x1 if f1 < f2 else x2
-    best_value = func(best_x)
-    return float(best_x), float(best_value)
-
-
-def _solve_binary_effect_coefficient(
-    eta0: NDArray[np.float64],
-    p0: NDArray[np.float64],
-    z_effect: NDArray[np.float64],
-    treated_target: float,
-    target_sd: float,
-    *,
-    s0: float,
-) -> float:
-    """Find the smallest non-negative treatment log-odds slope in [0, 8] matching `target_sd`."""
-    if np.isclose(target_sd, s0, rtol=1e-10, atol=1e-12):
-        return 0.0
-    if np.ptp(z_effect) == 0.0:
-        raise CalibrationError(
-            "effect_standard_deviation differing from constant-odds-ratio heterogeneity is "
-            "unattainable with a constant effect signal"
-        )
-    limit = 8.0
-
-    def spread(beta: float) -> float:
-        _, candidate = _treated_binary_probabilities(eta0, z_effect, beta, treated_target)
-        return float(np.std(candidate - p0))
-
-    grid = (0.0, 0.05, 0.15, 0.3, 0.5, 0.8, 1.2, 1.8, 2.5, 3.5, 5.0, 6.5, limit)
-    values = [s0, *(spread(beta) for beta in grid[1:])]
-    diffs = [value - target_sd for value in values]
-    for index in range(len(grid) - 1):
-        left_b, right_b = grid[index], grid[index + 1]
-        left_d, right_d = diffs[index], diffs[index + 1]
-        if np.isclose(right_d, 0.0, rtol=1e-10, atol=1e-12):
-            return right_b
-        if (left_d < 0.0 < right_d) or (left_d > 0.0 > right_d):
-            return float(
-                brentq(
-                    lambda beta: spread(beta) - target_sd,
-                    left_b,
-                    right_b,
-                    xtol=1e-12,
-                    rtol=1e-12,
-                )
-            )
-
-    if target_sd < s0:
-        best_index = int(np.argmin(values))
-        lo = grid[max(0, best_index - 1)]
-        hi = grid[min(len(grid) - 1, best_index + 1)]
-        beta_min, s_min = _find_extremum(spread, lo, hi, minimize=True)
-        if np.isclose(s_min, target_sd, rtol=1e-8, atol=1e-10):
-            return beta_min
-        if s_min < target_sd:
-            return float(
-                brentq(
-                    lambda beta: spread(beta) - target_sd,
-                    lo,
-                    beta_min,
-                    xtol=1e-12,
-                    rtol=1e-12,
-                )
-            )
-        raise CalibrationError(
-            f"effect_standard_deviation {target_sd:g} is below the minimum attainable spread "
-            f"({s_min:g}) in the supported log-odds bracket [0, {limit:g}]"
-        )
-
-    best_index = int(np.argmax(values))
-    lo = grid[max(0, best_index - 1)]
-    hi = grid[min(len(grid) - 1, best_index + 1)]
-    beta_max, s_max = _find_extremum(spread, lo, hi, minimize=False)
-    if np.isclose(s_max, target_sd, rtol=1e-8, atol=1e-10):
-        return beta_max
-    if s_max > target_sd:
-        return float(
-            brentq(
-                lambda beta: spread(beta) - target_sd,
-                lo,
-                beta_max,
-                xtol=1e-12,
-                rtol=1e-12,
-            )
-        )
-    raise CalibrationError(
-        f"effect_standard_deviation {target_sd:g} exceeds the maximum attainable spread "
-        f"({s_max:g}) in the supported log-odds bracket [0, {limit:g}]"
-    )
-
-
 def _calibrate_binary_potential_outcomes(
     outcome: BinaryOutcome,
     treatment: TreatmentEffect,
     signal: NDArray[np.float64],
     z_effect: NDArray[np.float64],
 ) -> BinaryPotentialOutcomesLaw:
+    if treatment.effect_standard_deviation is not None:
+        raise OutcomeSpecificationError(
+            "effect_standard_deviation is only supported for ContinuousOutcome; "
+            "use effect_log_odds for BinaryOutcome"
+        )
+    beta_effect = 0.0 if treatment.effect_log_odds is None else float(treatment.effect_log_odds)
+    if np.ptp(z_effect) == 0.0 and beta_effect != 0.0:
+        raise OutcomeSpecificationError(
+            "a constant effect signal cannot carry a non-zero effect_log_odds"
+        )
+
     baseline = calibrate_outcome(outcome, signal)
     assert isinstance(baseline, BinaryOutcomeLaw)
     p0 = baseline.probabilities
@@ -470,11 +380,17 @@ def _calibrate_binary_potential_outcomes(
         raise CalibrationError(
             "binary potential outcomes require untreated probabilities strictly inside (0, 1)"
         )
-    treated_target = float(outcome.probability + treatment.average_effect)
-    if not 0.0 < treated_target < 1.0:
+    p0_mean = float(np.mean(p0))
+    baseline_prob = float(outcome.probability)
+    min_effect = -baseline_prob
+    max_effect = 1.0 - baseline_prob
+    treated_target = float(p0_mean + treatment.average_effect)
+    if not (0.0 < baseline_prob + treatment.average_effect < 1.0 and 0.0 < treated_target < 1.0):
         raise CalibrationError(
-            "treated average probability (baseline probability + average_effect) must lie in (0, 1)"
+            f"average_effect {treatment.average_effect:g} is outside the attainable range "
+            f"({min_effect:g}, {max_effect:g}) at baseline probability {baseline_prob:g}"
         )
+
     raw_intercept = _float_param(baseline.calibration, "intercept")
     raw_beta0 = _float_param(baseline.calibration, "signal_coefficient")
     if baseline.calibration.family == "bernoulli_logit":
@@ -482,58 +398,58 @@ def _calibrate_binary_potential_outcomes(
     else:
         eta0 = np.asarray(np.log(p0) - np.log1p(-p0), dtype=np.float64)
 
-    if treatment.effect_standard_deviation is None:
-        odds_ratio = (
-            1.0 if treatment.effect_odds_ratio is None else float(treatment.effect_odds_ratio)
-        )
-        if np.ptp(z_effect) == 0.0 and odds_ratio != 1.0:
-            raise OutcomeSpecificationError(
-                "a constant effect signal cannot carry a non-unit effect_odds_ratio"
-            )
-        beta_effect = float(np.log(odds_ratio))
-        if treatment.average_effect == 0.0 and beta_effect == 0.0:
-            gamma0 = 0.0
-            p1 = np.array(p0, copy=True)
-        else:
-            gamma0, p1 = _treated_binary_probabilities(eta0, z_effect, beta_effect, treated_target)
-        tau = p1 - p0
+    if treatment.average_effect == 0.0 and beta_effect == 0.0:
+        gamma0 = 0.0
+        p1 = np.array(p0, copy=True)
     else:
-        target_sd = float(treatment.effect_standard_deviation)
-        if treatment.average_effect == 0.0:
-            gamma0_zero = 0.0
-            p1_zero = np.array(p0, copy=True)
-            s0 = 0.0
-        else:
-            gamma0_zero, p1_zero = _treated_binary_probabilities(
-                eta0, z_effect, 0.0, treated_target
+        with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+            offset = eta0 + beta_effect * z_effect
+        if not np.isfinite(offset).all():
+            raise CalibrationError(
+                f"average_effect {treatment.average_effect:g} is unattainable at "
+                f"effect_log_odds {beta_effect:g}; attainable range is "
+                f"({min_effect:g}, {max_effect:g}) for finite log-odds"
             )
-            s0 = float(np.std(p1_zero - p0))
-        beta_effect = _solve_binary_effect_coefficient(
-            eta0, p0, z_effect, treated_target, target_sd, s0=s0
-        )
-        if beta_effect == 0.0:
-            gamma0 = gamma0_zero
-            p1 = p1_zero
-        else:
-            gamma0, p1 = _treated_binary_probabilities(eta0, z_effect, beta_effect, treated_target)
-        tau = p1 - p0
-        _check_expected("effect_standard_deviation", target_sd, float(np.std(tau)))
+        try:
+            gamma0 = _logit_intercept(offset, treated_target)
+        except CalibrationError as error:
+            raise CalibrationError(
+                f"average_effect {treatment.average_effect:g} is unattainable at "
+                f"effect_log_odds {beta_effect:g}; attainable range is "
+                f"({min_effect:g}, {max_effect:g})"
+            ) from error
+        p1 = expit(gamma0 + offset)
 
-    _check_expected("average_effect", treatment.average_effect, float(np.mean(tau)))
+    tau = p1 - p0
+    actual_average = float(np.mean(tau))
+    if not np.isclose(actual_average, float(treatment.average_effect), rtol=1e-8, atol=1e-10):
+        raise CalibrationError(
+            f"average_effect {treatment.average_effect:g} could not be attained accurately at "
+            f"effect_log_odds {beta_effect:g} (got {actual_average:g}; attainable range "
+            f"({min_effect:g}, {max_effect:g}))"
+        )
     realized_sd = float(np.std(tau))
     treated_auc = _oracle_auc(p1)
     parameters: list[tuple[str, ParameterValue]] = [
         ("baseline_intercept", raw_intercept),
         ("baseline_signal_coefficient", raw_beta0),
         ("treated_intercept_shift", gamma0),
+        ("effect_log_odds", beta_effect),
         ("effect_signal_coefficient", beta_effect),
-        ("effect_odds_ratio", float(np.exp(beta_effect))),
-        ("average_effect", float(treatment.average_effect)),
-        ("effect_standard_deviation", realized_sd),
-        ("untreated_probability", float(outcome.probability)),
-        ("treated_probability", treated_target),
-        ("coupling", treatment.coupling),
     ]
+    with np.errstate(over="ignore", under="ignore"):
+        odds_ratio = float(np.exp(beta_effect))
+    if np.isfinite(odds_ratio) and odds_ratio > 0.0:
+        parameters.append(("effect_odds_ratio", odds_ratio))
+    parameters.extend(
+        [
+            ("average_effect", float(treatment.average_effect)),
+            ("effect_standard_deviation", realized_sd),
+            ("untreated_probability", float(outcome.probability)),
+            ("treated_probability", treated_target),
+            ("coupling", treatment.coupling),
+        ]
+    )
     if treated_auc is not None:
         parameters.append(("treated_oracle_auc", treated_auc))
     calibration = CalibrationResult(
@@ -552,7 +468,6 @@ def _calibrate_binary_potential_outcomes(
         z_effect,
         p0,
         p1,
-        tau,
         treatment.coupling,
     )
 
@@ -563,8 +478,11 @@ def _calibrate_continuous_potential_outcomes(
     signal: NDArray[np.float64],
     z_effect: NDArray[np.float64],
 ) -> ContinuousPotentialOutcomesLaw:
-    if treatment.effect_odds_ratio is not None:
-        raise OutcomeSpecificationError("effect_odds_ratio is only supported for BinaryOutcome")
+    if treatment.effect_log_odds is not None:
+        raise OutcomeSpecificationError(
+            "effect_log_odds is only supported for BinaryOutcome; "
+            "use effect_standard_deviation for ContinuousOutcome"
+        )
     effect_sd = (
         0.0
         if treatment.effect_standard_deviation is None
@@ -577,9 +495,20 @@ def _calibrate_continuous_potential_outcomes(
     baseline = calibrate_outcome(outcome, signal)
     assert isinstance(baseline, ContinuousOutcomeLaw)
     untreated_means = baseline.means
-    tau = np.asarray(treatment.average_effect + effect_sd * z_effect, dtype=np.float64)
-    treated_means = untreated_means + tau
-    _check_expected("average_effect", treatment.average_effect, float(np.mean(tau)))
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        requested_effects = np.asarray(
+            float(treatment.average_effect) + effect_sd * z_effect, dtype=np.float64
+        )
+        treated_means = untreated_means + requested_effects
+    if not np.isfinite(requested_effects).all() or not np.isfinite(treated_means).all():
+        raise CalibrationError("treated conditional means are not finite")
+    tau = treated_means - untreated_means
+    if not np.allclose(tau, requested_effects, rtol=1e-8, atol=1e-10):
+        raise CalibrationError(
+            "requested continuous treatment effects cannot be represented accurately at the "
+            "baseline outcome scale"
+        )
+    _check_expected("average_effect", float(treatment.average_effect), float(np.mean(tau)))
     _check_expected("effect_standard_deviation", effect_sd, float(np.std(tau)))
     calibration = CalibrationResult(
         "gaussian_potential_outcomes",
@@ -588,7 +517,7 @@ def _calibrate_continuous_potential_outcomes(
             ("baseline_signal_coefficient", baseline.calibration["signal_coefficient"]),
             ("residual_standard_deviation", baseline.residual_standard_deviation),
             ("average_effect", float(treatment.average_effect)),
-            ("effect_standard_deviation", effect_sd),
+            ("effect_standard_deviation", float(np.std(tau))),
             ("treated_mean", float(np.mean(treated_means))),
             ("coupling", treatment.coupling),
         ),
@@ -603,7 +532,6 @@ def _calibrate_continuous_potential_outcomes(
         z_effect,
         untreated_means,
         treated_means,
-        tau,
         baseline.residual_standard_deviation,
         treatment.coupling,
     )
@@ -657,7 +585,7 @@ def calibrate_potential_outcomes(
 
     Raises:
         OutcomeSpecificationError: Unsupported outcome family, mismatched signal lengths, or
-            conflicting heterogeneity settings.
+            incompatible heterogeneity settings.
         CalibrationError: Baseline probabilities or treatment targets are unattainable.
     """
     z_risk, _, _ = _signal_stats(signal)
@@ -732,7 +660,6 @@ def draw_potential_outcomes(
             else law.untreated_probabilities[selected]
         )
         p1 = law.treated_probabilities if selected is None else law.treated_probabilities[selected]
-        tau = law.individual_effects if selected is None else law.individual_effects[selected]
         u0 = rng.random(p0.size)
         untreated = (u0 < p0).astype(np.int8)
         if law.coupling == "comonotonic":
@@ -742,13 +669,10 @@ def draw_potential_outcomes(
             treated = (u1 < p1).astype(np.int8)
         else:
             treated = (u0 >= 1.0 - p1).astype(np.int8)
-        return BinaryPotentialOutcomes(
-            untreated, treated, p0, p1, tau, law.coupling, law.calibration
-        )
+        return BinaryPotentialOutcomes(untreated, treated, p0, p1, law.coupling, law.calibration)
     if isinstance(law, ContinuousPotentialOutcomesLaw):
         mu0 = law.untreated_means if selected is None else law.untreated_means[selected]
         mu1 = law.treated_means if selected is None else law.treated_means[selected]
-        tau = law.individual_effects if selected is None else law.individual_effects[selected]
         e0 = rng.normal(0.0, law.residual_standard_deviation, size=mu0.size)
         if law.coupling == "comonotonic":
             e1 = e0
@@ -759,7 +683,7 @@ def draw_potential_outcomes(
         untreated_f = np.asarray(mu0 + e0, dtype=np.float64)
         treated_f = np.asarray(mu1 + e1, dtype=np.float64)
         return ContinuousPotentialOutcomes(
-            untreated_f, treated_f, mu0, mu1, tau, law.coupling, law.calibration
+            untreated_f, treated_f, mu0, mu1, law.coupling, law.calibration
         )
     raise TypeError(f"unsupported potential outcomes law: {type(law).__name__}")
 

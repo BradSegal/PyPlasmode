@@ -377,7 +377,7 @@ class CalibrationResult:
         return self.parameter_dict[name]
 
 
-def _readonly(values: NDArray[np.generic]) -> NDArray[np.generic]:
+def _readonly[ScalarT: np.generic](values: NDArray[ScalarT]) -> NDArray[ScalarT]:
     result = np.array(values, copy=True)
     result.setflags(write=False)
     return result
@@ -673,27 +673,27 @@ def _signal_stats(values: NDArray[np.float64]) -> tuple[NDArray[np.float64], flo
     signal = np.asarray(values, dtype=np.float64)
     if signal.ndim != 1 or not signal.size or not np.isfinite(signal).all():
         raise CalibrationError("signal must be a finite non-empty one-dimensional array")
-    center = float(np.mean(signal))
-    spread = float(np.std(signal))
-    if spread == 0.0:
-        return np.zeros_like(signal), center, 0.0
-    z = (signal - center) / spread
-    if np.isclose(float(np.mean(z)), 0.0, atol=1e-10) and np.isclose(
-        float(np.std(z)), 1.0, rtol=1e-8, atol=1e-10
-    ):
-        return z, center, spread
-    reference = float(signal[0])
-    shifted = signal - reference
-    offset = float(np.mean(shifted))
-    centered = shifted - offset
-    peak = float(np.max(np.abs(centered)))
-    if peak == 0.0:
-        return np.zeros_like(signal), reference + offset, 0.0
-    scaled = centered / peak
-    scaled_spread = float(np.sqrt(np.mean(scaled * scaled)))
-    if scaled_spread == 0.0:
-        return np.zeros_like(signal), reference + offset, 0.0
-    return scaled / scaled_spread, reference + offset, peak * scaled_spread
+    if np.all(signal == signal[0]):
+        return np.zeros_like(signal), float(signal[0]), 0.0
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        center = float(np.mean(signal))
+        spread = float(np.std(signal))
+        if not np.isfinite(center) or not np.isfinite(spread) or spread == 0.0:
+            raise CalibrationError(
+                "signal is too poorly scaled to standardise without losing precision; "
+                "rescale the signal before calibration"
+            )
+        z = (signal - center) / spread
+        if (
+            not np.isfinite(z).all()
+            or not np.isclose(float(np.mean(z)), 0.0, atol=1e-10)
+            or not np.isclose(float(np.std(z)), 1.0, rtol=1e-8, atol=1e-10)
+        ):
+            raise CalibrationError(
+                "signal is too poorly scaled to standardise without losing precision; "
+                "rescale the signal before calibration"
+            )
+    return z, center, spread
 
 
 def _signal(values: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -1283,16 +1283,23 @@ def _transport_outcome_law(law: OutcomeLaw, new_signal: NDArray[np.float64]) -> 
     if law.signal_scale == 0.0:
         z = np.zeros_like(raw)
     else:
-        z = (raw - law.signal_center) / law.signal_scale
+        with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+            z = (raw - law.signal_center) / law.signal_scale
+        if not np.isfinite(z).all():
+            raise CalibrationError("transported signal is not finite after scaling")
     if isinstance(law, BinaryOutcomeLaw):
         intercept = _float_param(law.calibration, "intercept")
         beta = _float_param(law.calibration, "signal_coefficient")
-        if law.calibration.family == "bernoulli_logit":
-            probabilities = expit(intercept + beta * z)
-        elif law.calibration.family == "bernoulli_log":
-            probabilities = np.exp(intercept + beta * z)
-        else:
-            probabilities = intercept + beta * z
+        with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+            linear = intercept + beta * z
+            if not np.isfinite(linear).all():
+                raise CalibrationError("transported binary linear predictor is not finite")
+            if law.calibration.family == "bernoulli_logit":
+                probabilities = expit(linear)
+            elif law.calibration.family == "bernoulli_log":
+                probabilities = np.exp(linear)
+            else:
+                probabilities = linear
         if not np.isfinite(probabilities).all() or np.any(
             (probabilities < 0.0) | (probabilities > 1.0)
         ):
@@ -1316,10 +1323,19 @@ def _transport_outcome_law(law: OutcomeLaw, new_signal: NDArray[np.float64]) -> 
             if "source_variance_explained" in params
             else _float_param(law.calibration, "variance_explained")
         )
-        means = intercept + beta * z
-        signal_variance = float(np.var(means))
-        total_variance = signal_variance + law.residual_standard_deviation**2
-        period_r2 = 0.0 if total_variance == 0.0 else signal_variance / total_variance
+        with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+            means = intercept + beta * z
+            if not np.isfinite(means).all():
+                raise CalibrationError("transported continuous conditional means are not finite")
+            signal_variance = float(np.var(means))
+            total_variance = signal_variance + law.residual_standard_deviation**2
+            if not np.isfinite(signal_variance) or not np.isfinite(total_variance):
+                raise CalibrationError(
+                    "transported continuous variance is not finite; rescale the features"
+                )
+            period_r2 = 0.0 if total_variance == 0.0 else signal_variance / total_variance
+        if not np.isfinite(period_r2):
+            raise CalibrationError("transported continuous explained variance is not finite")
         calibration = CalibrationResult(
             law.calibration.family,
             (
@@ -1349,7 +1365,8 @@ def _transport_outcome_law(law: OutcomeLaw, new_signal: NDArray[np.float64]) -> 
         intercept = _float_param(law.calibration, "intercept")
         beta = _float_param(law.calibration, "signal_coefficient")
         exposure = np.full(z.size, float(scalar_exposure), dtype=np.float64)
-        means = exposure * np.exp(intercept + beta * z)
+        with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+            means = exposure * np.exp(intercept + beta * z)
         if not np.isfinite(means).all() or np.any(means <= 0.0):
             raise CalibrationError("transported count expected values must be finite and positive")
         calibration = CalibrationResult(law.calibration.family, law.calibration.parameters, ())
@@ -1368,10 +1385,16 @@ def _transport_outcome_law(law: OutcomeLaw, new_signal: NDArray[np.float64]) -> 
         if not isinstance(raw_thresholds, tuple):
             raise RuntimeError("ordinal calibration parameters are malformed")
         beta = _float_param(law.calibration, "signal_coefficient")
-        conditional_cdf = np.column_stack([expit(value - beta * z) for value in raw_thresholds])
-        category_probabilities = np.diff(
-            np.column_stack([np.zeros(z.size), conditional_cdf, np.ones(z.size)]), axis=1
-        )
+        with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+            scaled_signal = beta * z
+            if not np.isfinite(scaled_signal).all():
+                raise CalibrationError("transported ordinal linear predictor is not finite")
+            conditional_cdf = np.column_stack(
+                [expit(value - scaled_signal) for value in raw_thresholds]
+            )
+            category_probabilities = np.diff(
+                np.column_stack([np.zeros(z.size), conditional_cdf, np.ones(z.size)]), axis=1
+            )
         calibration = CalibrationResult(law.calibration.family, law.calibration.parameters, ())
         return OrdinalOutcomeLaw(
             law.spec,
@@ -1388,7 +1411,11 @@ def _transport_outcome_law(law: OutcomeLaw, new_signal: NDArray[np.float64]) -> 
             raise RuntimeError("survival calibration parameters are malformed")
         beta = _float_param(law.calibration, "signal_coefficient")
         baseline_cumulative = np.asarray(raw_hazards, dtype=np.float64)
-        multiplier = _hazard_multiplier(beta * z)
+        with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+            log_multiplier = beta * z
+        if not np.isfinite(log_multiplier).all():
+            raise CalibrationError("transported survival linear predictor is not finite")
+        multiplier = _hazard_multiplier(log_multiplier)
         event_probabilities = -np.expm1(-multiplier[:, None] * baseline_cumulative[None, :])
         auc_probabilities = -np.expm1(
             -_hazard_at_horizon(law.spec, baseline_cumulative) * multiplier

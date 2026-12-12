@@ -92,7 +92,7 @@ def test_binary_treatment_effects_match_logit_reference_and_frechet_couplings() 
             outcome=outcome_spec,
             treatment=ppm.TreatmentEffect(
                 average_effect=-0.08,
-                effect_standard_deviation=0.10,
+                effect_log_odds=0.8,
                 coupling=coupling,
             ),
             seed=7,
@@ -122,7 +122,7 @@ def test_binary_treatment_effects_match_logit_reference_and_frechet_couplings() 
         truth=ppm.SparseTruth(features=("A",)),
         effect_truth=ppm.SparseTruth(features=("C",)),
         outcome=outcome_spec,
-        treatment=ppm.TreatmentEffect(average_effect=-0.08, effect_standard_deviation=0.10),
+        treatment=ppm.TreatmentEffect(average_effect=-0.08, effect_log_odds=-0.8),
         seed=7,
     )
     study = ppm.draw_treatment_plasmode(
@@ -150,7 +150,7 @@ def test_binary_treatment_effects_match_logit_reference_and_frechet_couplings() 
         float(calibrated.calibration["treated_intercept_shift"]), abs=0.08
     )
     assert fitted.params[3] == pytest.approx(
-        float(calibrated.calibration["effect_signal_coefficient"]), abs=0.08
+        float(calibrated.calibration["effect_log_odds"]), abs=0.08
     )
 
 
@@ -162,7 +162,7 @@ def test_zero_ate_with_heterogeneity_recovers_zero_average_and_nonzero_modifier(
         truth=ppm.SparseTruth(features=("A",)),
         effect_truth=ppm.SparseTruth(features=("C",)),
         outcome=ppm.BinaryOutcome(probability=0.35, odds_ratio=1.5),
-        treatment=ppm.TreatmentEffect(average_effect=0.0, effect_standard_deviation=0.12),
+        treatment=ppm.TreatmentEffect(average_effect=0.0, effect_log_odds=0.9),
         seed=1,
     )
     study = ppm.draw_treatment_plasmode(
@@ -172,6 +172,7 @@ def test_zero_ate_with_heterogeneity_recovers_zero_average_and_nonzero_modifier(
     assert float(np.mean(study.outcome.treated - study.outcome.untreated)) == pytest.approx(
         0.0, abs=0.01
     )
+    assert calibrated.effect_standard_deviation > 0.1
     # Positive and negative individual effects both occur.
     assert np.any(calibrated.individual_effects > 0.1)
     assert np.any(calibrated.individual_effects < -0.1)
@@ -182,7 +183,7 @@ def test_zero_ate_with_heterogeneity_recovers_zero_average_and_nonzero_modifier(
         effect_truth=ppm.SparseTruth(features=("C",)),
         outcome=ppm.BinaryOutcome(probability=0.35, odds_ratio=1.5),
         treatment=ppm.TreatmentEffect(
-            average_effect=0.0, effect_standard_deviation=0.0, coupling="independent"
+            average_effect=0.0, effect_log_odds=0.0, coupling="independent"
         ),
         seed=1,
     )

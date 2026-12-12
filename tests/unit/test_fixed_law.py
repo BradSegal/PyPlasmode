@@ -212,17 +212,24 @@ def test_draw_plasmode_and_draw_outcome_reject_invalid_selection_contracts() -> 
         ppm.draw_outcome(law.outcome_law, np.random.default_rng(1), indices=[20])
 
 
-def test_continuous_calibration_handles_nearly_equal_scores_and_rejects_unmet_moments() -> None:
-    nearly_equal = np.array([1.0, np.nextafter(1.0, 2.0)])
-    law = ppm.calibrate_outcome(ppm.ContinuousOutcome(10.0, 5.0, effect=3.0), nearly_equal)
-    np.testing.assert_allclose(law.signal, np.array([-1.0, 1.0]), atol=1e-12)
-    np.testing.assert_allclose(law.means, np.array([7.0, 13.0]), atol=1e-12)
-    assert float(np.mean(law.means)) == pytest.approx(10.0, abs=1e-12)
-    assert float(np.var(law.means) + law.residual_standard_deviation**2) == pytest.approx(
-        25.0, abs=1e-12
-    )
+@pytest.mark.parametrize(
+    "bad_signal",
+    [
+        np.array([1.0, np.nextafter(1.0, 2.0)]),
+        np.array([-1e-200, 1e-200]),
+        np.array([-1e200, 1e200]),
+    ],
+)
+def test_badly_scaled_nonconstant_scores_are_refused_with_rescale_message(
+    bad_signal: np.ndarray,
+) -> None:
+    with pytest.raises(ppm.CalibrationError, match="rescale"):
+        ppm.calibrate_outcome(ppm.BinaryOutcome(0.5, odds_ratio=3.0), bad_signal)
+    with pytest.raises(ppm.CalibrationError, match="rescale"):
+        ppm.calibrate_outcome(ppm.ContinuousOutcome(10.0, 5.0, effect=3.0), bad_signal)
 
-    # When extreme mean swamps signal precision, calibration refuses unmet moments explicitly.
+
+def test_continuous_calibration_rejects_unmet_moments_at_extreme_mean() -> None:
     with pytest.raises(ppm.CalibrationError, match="standard_deviation"):
         ppm.calibrate_outcome(
             ppm.ContinuousOutcome(1e17, 1.0, effect=0.5),

@@ -14,12 +14,15 @@ a `TreatmentEffect`:
 - **`average_effect`**: the population mean of individual treatment effects
   `mean(E[Y(1) - Y(0) | X])`, in probability units for binary outcomes (risk difference) or outcome
   units for continuous outcomes.
-- **`effect_standard_deviation`**: the target population standard deviation (zero or positive) of
-  the individual conditional effects `tau_i = E[Y_i(1) - Y_i(0) | X_i]`.
-- **`effect_odds_ratio`** (binary only, mutually exclusive with `effect_standard_deviation`): the
-  multiplier on the treatment odds ratio per standard deviation of `effect_truth`. Leaving both
-  heterogeneity arguments unset gives zero spread for continuous outcomes and a constant treatment
-  odds ratio (`effect_odds_ratio=1.0`) for binary outcomes.
+- **`effect_log_odds`** (binary only): the signed slope of the treatment effect on the log-odds
+  scale (`logit(p1) - logit(p0) = gamma0 + effect_log_odds * z_effect`), per standard deviation of
+  `effect_truth`. Its sign states directly who benefits more: positive values raise treatment
+  log-odds as `effect_truth` rises, and negative values lower it. Omitting it defaults to `0.0`
+  (a constant treatment odds ratio). The resulting spread on the risk scale is reported in
+  `effect_standard_deviation` and `calibration["effect_standard_deviation"]`.
+- **`effect_standard_deviation`** (continuous only): the target population standard deviation
+  (zero or positive) of the individual conditional effects `tau_i = E[Y_i(1) - Y_i(0) | X_i]`.
+  Omitting it defaults to `0.0`.
 - **`coupling`**: the explicit joint assumption linking `Y_i(0)` and `Y_i(1)` for the same patient
   ([Joint assumption linking both outcomes](#joint-assumption-linking-both-outcomes)).
 
@@ -42,28 +45,29 @@ binary_law = ppm.calibrate_treatment_population(
     outcome=ppm.BinaryOutcome(probability=0.20, odds_ratio=2.0),
     treatment=ppm.TreatmentEffect(
         average_effect=-0.05,
-        effect_standard_deviation=0.06,
+        effect_log_odds=-0.6,
         coupling="comonotonic",
     ),
     seed=0,
 )
 binary_study = ppm.draw_treatment_plasmode(binary_law, sample_size=2_000, seed=1)
 print(
-    round(float(binary_law.individual_effects.mean()), 3),
-    round(float(binary_law.individual_effects.std()), 3),
+    round(binary_law.average_effect, 3),
+    round(binary_law.effect_standard_deviation, 3),
     binary_law.coupling,
 )
 print(
     round(float(binary_study.outcome.untreated.mean()), 3),
     round(float(binary_study.outcome.treated.mean()), 3),
 )
-# -0.05 0.06 comonotonic
-# 0.184 0.138
+# -0.05 0.08 comonotonic
+# 0.184 0.145
 ```
 
 `binary_law.individual_effects` holds `tau_i = p1_i - p0_i` for every patient in the population,
-with exact mean `-0.05` and standard deviation `0.06`. Features A and B govern untreated risk
-(`binary_study.truth`), while C and D govern treatment-effect heterogeneity
+with exact mean `-0.05` and resulting risk-scale standard deviation `0.08`. The negative log-odds
+slope (`-0.6`) gives patients with higher C and D stronger risk reduction. Features A and B govern
+untreated risk (`binary_study.truth`), while C and D govern treatment-effect heterogeneity
 (`binary_study.effect_truth`), so feature-recovery evaluators can score prognostic and
 effect-modifier selections separately.
 
@@ -125,16 +129,14 @@ standardised effect-modifier score (`effect_truth.signal`, or zeros when null).
   `mu1_i = mu0_i + tau_i`, and both potential outcomes share `residual_sd`.
 - **Binary.** Untreated probabilities `p0_i` in `(0, 1)` come from calibrating `BinaryOutcome` on
   `z0`, with baseline log-odds `eta0_i = logit(p0_i)`. Treated probabilities follow
-  `p1_i = expit(eta0_i + gamma0 + beta_effect * z_effect_i)`, which keeps every `p1_i` strictly
-  inside `(0, 1)`. For any `beta_effect`, calibration solves `gamma0` so
-  `mean(p1 - p0) = average_effect` (requiring `0 < probability + average_effect < 1`). Setting
-  `effect_odds_ratio` fixes `beta_effect = log(effect_odds_ratio)`. Because `beta_effect` acts on
-  the treatment log-odds (`logit(p1) - logit(p0)`), a positive slope raises the treatment log-odds
-  at fixed baseline risk; when `z_effect` correlates with baseline risk `p0`, baseline risk scaling
-  can still make the absolute risk difference `p1 - p0` fall as `z_effect` rises at small positive
-  slopes, or reduce `std(p1 - p0)` to an interior minimum before rising again. Setting
-  `effect_standard_deviation` searches `beta_effect` in `[0, 8]` (including interior solutions
-  below the constant-odds-ratio spread) and selects the smallest non-negative solution when
-  multiple roots exist; targets outside the attainable range on `[0, 8]` raise `CalibrationError`.
-  To invert how `effect_truth` shifts the treatment log-odds, negate its weights or pass
-  `effect_odds_ratio < 1`.
+  `p1_i = expit(eta0_i + gamma0 + effect_log_odds * z_effect_i)`, which keeps every `p1_i`
+  strictly inside `(0, 1)`. For the supplied `effect_log_odds`, calibration solves the unique
+  shift `gamma0` so `mean(p1 - p0) = average_effect`; if `average_effect` lies outside the
+  attainable range `(-probability, 1 - probability)` or cannot be reached numerically at that
+  slope, calibration raises `CalibrationError` stating the attainable range. The resulting spread
+  `std(p1 - p0)` on the risk scale is reported in `effect_standard_deviation` and
+  `calibration["effect_standard_deviation"]`. Because `effect_log_odds` acts on the treatment
+  log-odds (`logit(p1) - logit(p0)`), its sign states the direction of modification at fixed
+  baseline risk; when `z_effect` correlates with baseline risk `p0`, baseline risk scaling can
+  still cause the absolute risk difference `p1 - p0` to move in the opposite direction at small
+  slopes.

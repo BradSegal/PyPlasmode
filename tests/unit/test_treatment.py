@@ -42,8 +42,12 @@ def test_continuous_potential_outcomes_match_exact_ate_sd_and_couplings() -> Non
 
     base = laws["comonotonic"]
     assert isinstance(base.outcome_law, ContinuousPotentialOutcomesLaw)
-    assert float(base.individual_effects.mean()) == pytest.approx(-6.0, abs=1e-12)
-    assert float(base.individual_effects.std()) == pytest.approx(4.0, abs=1e-12)
+    assert base.average_effect == pytest.approx(-6.0, abs=1e-12)
+    assert base.effect_standard_deviation == pytest.approx(4.0, abs=1e-12)
+    np.testing.assert_array_equal(
+        base.individual_effects,
+        base.outcome_law.treated_means - base.outcome_law.untreated_means,
+    )
     assert base.truth.direct_features == ("A",)
     assert base.effect_truth.direct_features == ("C", "D")
     assert base.calibration["coupling"] == "comonotonic"
@@ -72,7 +76,7 @@ def test_continuous_potential_outcomes_match_exact_ate_sd_and_couplings() -> Non
     assert asdict(study)["seed"] == 11
 
 
-def test_binary_potential_outcomes_match_exact_ate_sd_and_couplings() -> None:
+def test_binary_potential_outcomes_match_exact_ate_log_odds_and_couplings() -> None:
     population = _population()
     laws = {}
     for coupling in ("comonotonic", "independent", "countermonotonic"):
@@ -83,7 +87,7 @@ def test_binary_potential_outcomes_match_exact_ate_sd_and_couplings() -> None:
             outcome=ppm.BinaryOutcome(probability=0.25, odds_ratio=2.0),
             treatment=ppm.TreatmentEffect(
                 average_effect=-0.06,
-                effect_standard_deviation=0.08,
+                effect_log_odds=-0.7,
                 coupling=coupling,
             ),
             seed=12,
@@ -93,13 +97,24 @@ def test_binary_potential_outcomes_match_exact_ate_sd_and_couplings() -> None:
     assert isinstance(base.outcome_law, BinaryPotentialOutcomesLaw)
     assert float(base.outcome_law.untreated_probabilities.mean()) == pytest.approx(0.25, abs=1e-10)
     assert float(base.outcome_law.treated_probabilities.mean()) == pytest.approx(0.19, abs=1e-10)
-    assert float(base.individual_effects.mean()) == pytest.approx(-0.06, abs=1e-10)
-    assert float(base.individual_effects.std()) == pytest.approx(0.08, abs=1e-10)
+    assert base.average_effect == pytest.approx(-0.06, abs=1e-10)
+    assert base.effect_standard_deviation == pytest.approx(
+        float(base.calibration["effect_standard_deviation"]), abs=1e-12
+    )
+    assert base.effect_standard_deviation > 0.0
+    assert base.calibration["effect_log_odds"] == pytest.approx(-0.7)
+    assert base.calibration["effect_odds_ratio"] == pytest.approx(float(np.exp(-0.7)))
+    np.testing.assert_array_equal(
+        base.individual_effects,
+        base.outcome_law.treated_probabilities - base.outcome_law.untreated_probabilities,
+    )
     assert np.all(
         (base.outcome_law.treated_probabilities > 0.0)
         & (base.outcome_law.treated_probabilities < 1.0)
     )
     assert base.coupling == "comonotonic"
+    # Negative effect_log_odds gives stronger risk reduction as C increases.
+    assert np.corrcoef(base.effect_truth.signal, base.individual_effects)[0, 1] < -0.5
 
     # Marginals and individual effects do not depend on the joint coupling.
     for coupling in ("independent", "countermonotonic"):
@@ -113,7 +128,7 @@ def test_binary_potential_outcomes_match_exact_ate_sd_and_couplings() -> None:
         )
         np.testing.assert_array_equal(other.individual_effects, base.individual_effects)
 
-    # Under comonotonic coupling, monotonicity holds for every single patient.
+    # Under comonotonic coupling, each patient's direction matches the sign of their own tau_i.
     study = ppm.draw_treatment_plasmode(base, indices=np.arange(population.sample_count), seed=5)
     assert isinstance(study.outcome, BinaryPotentialOutcomes)
     negative_effect = study.outcome.individual_effects <= 0.0
@@ -126,7 +141,7 @@ def test_binary_potential_outcomes_match_exact_ate_sd_and_couplings() -> None:
     )
 
 
-def test_binary_treatment_supports_effect_odds_ratio_and_constant_or_default() -> None:
+def test_binary_treatment_supports_positive_negative_and_zero_log_odds_slope() -> None:
     population = _population()
     constant_or = ppm.calibrate_treatment_population(
         population,
@@ -135,22 +150,44 @@ def test_binary_treatment_supports_effect_odds_ratio_and_constant_or_default() -
         treatment=ppm.TreatmentEffect(average_effect=-0.05),
         seed=2,
     )
+    assert constant_or.calibration["effect_log_odds"] == pytest.approx(0.0)
     assert constant_or.calibration["effect_odds_ratio"] == pytest.approx(1.0)
-    assert float(constant_or.individual_effects.mean()) == pytest.approx(-0.05, abs=1e-10)
+    assert constant_or.average_effect == pytest.approx(-0.05, abs=1e-10)
     assert constant_or.effect_truth.kind == "null"
 
-    varied_or = ppm.calibrate_treatment_population(
+    # Positive log-odds slope raises treatment log-odds as C rises; negative lowers it.
+    pos = ppm.calibrate_treatment_population(
         population,
         truth=ppm.SparseTruth(features=("A",)),
         effect_truth=ppm.SparseTruth(features=("C",)),
         outcome=ppm.BinaryOutcome(probability=0.20, odds_ratio=2.0),
-        treatment=ppm.TreatmentEffect(average_effect=-0.05, effect_odds_ratio=0.5),
+        treatment=ppm.TreatmentEffect(average_effect=-0.05, effect_log_odds=0.7),
         seed=2,
     )
-    assert varied_or.calibration["effect_odds_ratio"] == pytest.approx(0.5)
-    assert float(varied_or.individual_effects.mean()) == pytest.approx(-0.05, abs=1e-10)
-    # effect_odds_ratio < 1 means higher C gives more negative individual effect.
-    assert np.corrcoef(varied_or.effect_truth.signal, varied_or.individual_effects)[0, 1] < -0.5
+    neg = ppm.calibrate_treatment_population(
+        population,
+        truth=ppm.SparseTruth(features=("A",)),
+        effect_truth=ppm.SparseTruth(features=("C",)),
+        outcome=ppm.BinaryOutcome(probability=0.20, odds_ratio=2.0),
+        treatment=ppm.TreatmentEffect(average_effect=-0.05, effect_log_odds=-0.7),
+        seed=2,
+    )
+    assert np.corrcoef(pos.effect_truth.signal, pos.individual_effects)[0, 1] > 0.5
+    assert np.corrcoef(neg.effect_truth.signal, neg.individual_effects)[0, 1] < -0.5
+
+    # Exact hand-checked slope from review: log(1.2813958438523105) maps [0.1, 0.3] -> [0.05, 0.25].
+    scores = np.array([-1.0, 1.0])
+    exact = ppm.calibrate_potential_outcomes(
+        ppm.BinaryOutcome(probability=0.2, risk_difference=0.1),
+        ppm.TreatmentEffect(
+            average_effect=-0.05, effect_log_odds=float(np.log(1.2813958438523105))
+        ),
+        scores,
+        scores,
+    )
+    np.testing.assert_allclose(exact.treated_probabilities, [0.05, 0.25], atol=1e-10)
+    np.testing.assert_allclose(exact.individual_effects, [-0.05, -0.05], atol=1e-10)
+    assert exact.effect_standard_deviation == pytest.approx(0.0, abs=1e-10)
 
 
 def test_null_treatment_effect_leaves_treated_and_untreated_identical_under_comonotonic() -> None:
@@ -160,11 +197,12 @@ def test_null_treatment_effect_leaves_treated_and_untreated_identical_under_como
         truth=ppm.SparseTruth(features=("A",)),
         outcome=ppm.BinaryOutcome(probability=0.2, odds_ratio=2.0),
         treatment=ppm.TreatmentEffect(
-            average_effect=0.0, effect_standard_deviation=0.0, coupling="comonotonic"
+            average_effect=0.0, effect_log_odds=0.0, coupling="comonotonic"
         ),
         seed=1,
     )
     np.testing.assert_array_equal(binary.individual_effects, 0.0)
+    assert binary.effect_standard_deviation == 0.0
     b_draw = ppm.draw_treatment_plasmode(binary, sample_size=100, seed=2)
     assert isinstance(b_draw.outcome, BinaryPotentialOutcomes)
     np.testing.assert_array_equal(b_draw.outcome.untreated, b_draw.outcome.treated)
@@ -184,20 +222,27 @@ def test_null_treatment_effect_leaves_treated_and_untreated_identical_under_como
     np.testing.assert_array_equal(c_draw.outcome.untreated, c_draw.outcome.treated)
 
 
-def test_treatment_effect_contracts_reject_invalid_and_infeasible_settings() -> None:
+def test_treatment_effect_contracts_reject_invalid_and_unattainable_settings() -> None:
     signal = np.random.default_rng(1).normal(size=200)
     with pytest.raises(ppm.OutcomeSpecificationError, match="at most one"):
-        ppm.TreatmentEffect(0.0, effect_standard_deviation=0.05, effect_odds_ratio=1.5)
+        ppm.TreatmentEffect(0.0, effect_log_odds=0.5, effect_standard_deviation=0.05)
     with pytest.raises(ppm.OutcomeSpecificationError, match="non-negative"):
         ppm.TreatmentEffect(0.0, effect_standard_deviation=-0.01)
-    with pytest.raises(ppm.OutcomeSpecificationError, match="positive"):
-        ppm.TreatmentEffect(0.0, effect_odds_ratio=0.0)
+    with pytest.raises(ppm.OutcomeSpecificationError, match="finite"):
+        ppm.TreatmentEffect(0.0, effect_log_odds=np.inf)
     with pytest.raises(ppm.OutcomeSpecificationError, match="coupling"):
         ppm.TreatmentEffect(0.0, coupling="unknown")  # type: ignore[arg-type]
+    with pytest.raises(ppm.OutcomeSpecificationError, match="use effect_log_odds"):
+        ppm.calibrate_potential_outcomes(
+            ppm.BinaryOutcome(0.20, odds_ratio=2.0),
+            ppm.TreatmentEffect(0.0, effect_standard_deviation=0.05),
+            signal,
+            signal,
+        )
     with pytest.raises(ppm.OutcomeSpecificationError, match="only supported for BinaryOutcome"):
         ppm.calibrate_potential_outcomes(
             ppm.ContinuousOutcome(0.0, 1.0, effect=0.5),
-            ppm.TreatmentEffect(0.5, effect_odds_ratio=1.5),
+            ppm.TreatmentEffect(0.5, effect_log_odds=0.4),
             signal,
             signal,
         )
@@ -213,32 +258,57 @@ def test_treatment_effect_contracts_reject_invalid_and_infeasible_settings() -> 
             ppm.TreatmentEffect(0.5, effect_standard_deviation=0.2),
             signal,
         )
-    with pytest.raises(ppm.CalibrationError, match="must lie in"):
-        ppm.calibrate_potential_outcomes(
-            ppm.BinaryOutcome(0.10, odds_ratio=2.0),
-            ppm.TreatmentEffect(average_effect=-0.10),
-            signal,
-        )
-    with pytest.raises(ppm.CalibrationError, match="minimum attainable spread"):
-        # Opposite modifier direction only increases spread above s0, so 0 is truly unattainable.
-        ppm.calibrate_potential_outcomes(
-            ppm.BinaryOutcome(0.20, odds_ratio=2.5),
-            ppm.TreatmentEffect(average_effect=-0.08, effect_standard_deviation=0.0),
-            signal,
-            -signal,
-        )
-    with pytest.raises(ppm.CalibrationError, match="constant effect signal"):
+    with pytest.raises(ppm.OutcomeSpecificationError, match="constant effect signal"):
         ppm.calibrate_potential_outcomes(
             ppm.BinaryOutcome(0.20, odds_ratio=2.0),
-            ppm.TreatmentEffect(average_effect=0.0, effect_standard_deviation=0.05),
+            ppm.TreatmentEffect(average_effect=0.0, effect_log_odds=0.5),
             signal,
         )
-    with pytest.raises(ppm.CalibrationError, match="bracket"):
+    with pytest.raises(ppm.CalibrationError, match=r"attainable range \(-0\.1, 0\.9\)"):
         ppm.calibrate_potential_outcomes(
-            ppm.BinaryOutcome(0.10, odds_ratio=1.5),
-            ppm.TreatmentEffect(average_effect=0.0, effect_standard_deviation=0.49),
+            ppm.BinaryOutcome(0.10, odds_ratio=2.0),
+            ppm.TreatmentEffect(average_effect=-0.10, effect_log_odds=0.5),
             signal,
-            np.random.default_rng(2).normal(size=200),
+            signal,
+        )
+    with pytest.raises(ppm.CalibrationError, match=r"attainable range \(-0\.2, 0\.8\)"):
+        ppm.calibrate_potential_outcomes(
+            ppm.BinaryOutcome(0.20, odds_ratio=2.0),
+            ppm.TreatmentEffect(average_effect=0.85, effect_log_odds=0.5),
+            signal,
+            signal,
+        )
+    # Exact boundary effects (-p0 and 1 - p0) are refused even if mean(p0) drifts by 1 ULP.
+    for p0_target in (0.15, 0.35, 0.7):
+        for boundary_ate in (-p0_target, 1.0 - p0_target):
+            with pytest.raises(ppm.CalibrationError, match="attainable range"):
+                ppm.calibrate_potential_outcomes(
+                    ppm.BinaryOutcome(p0_target, odds_ratio=2.7),
+                    ppm.TreatmentEffect(average_effect=boundary_ate, effect_log_odds=-0.5),
+                    signal,
+                    signal,
+                )
+
+
+def test_unrepresentable_continuous_treatment_effects_are_refused() -> None:
+    scores = np.array([-1.0, 1.0])
+    with pytest.raises(ppm.CalibrationError, match="cannot be represented"):
+        ppm.calibrate_potential_outcomes(
+            ppm.ContinuousOutcome(1e17, 5.0, effect=0.0),
+            ppm.TreatmentEffect(average_effect=1.0, effect_standard_deviation=2.0),
+            scores,
+            scores,
+        )
+
+
+def test_badly_scaled_scores_in_treatment_calibration_are_refused() -> None:
+    nearly_equal = np.array([1.0, np.nextafter(1.0, 2.0)])
+    with pytest.raises(ppm.CalibrationError, match="rescale"):
+        ppm.calibrate_potential_outcomes(
+            ppm.ContinuousOutcome(10.0, 5.0, effect=3.0),
+            ppm.TreatmentEffect(average_effect=-2.0, effect_standard_deviation=1.0),
+            nearly_equal,
+            nearly_equal,
         )
 
 
@@ -249,7 +319,7 @@ def test_treatment_effect_truth_supports_recovery_evaluation_and_non_logit_basel
         truth=ppm.SparseTruth(features=("A",)),
         effect_truth=ppm.SparseTruth(features=("C", "D")),
         outcome=ppm.BinaryOutcome(probability=0.30, risk_difference=0.03),
-        treatment=ppm.TreatmentEffect(average_effect=-0.05, effect_odds_ratio=1.5),
+        treatment=ppm.TreatmentEffect(average_effect=-0.05, effect_log_odds=0.4),
         seed=9,
     )
     study = ppm.draw_treatment_plasmode(calibrated, sample_size=100, seed=10)
@@ -258,49 +328,6 @@ def test_treatment_effect_truth_supports_recovery_evaluation_and_non_logit_basel
     prognostic_recovery = ppm.evaluate_ranking(ranking, study.truth, depths=(2,))
     assert modifier_recovery.at_depth[0].recall == 1.0
     assert prognostic_recovery.at_depth[0].recall == 0.0
-
-
-def test_binary_effect_sd_finds_interior_solutions_and_picks_smallest_root() -> None:
-    scores = np.array([-1.0, 1.0])
-    outcome = ppm.BinaryOutcome(probability=0.2, risk_difference=0.1)
-
-    # Exact zero risk-difference spread is attainable at effect_odds_ratio ≈ 1.28139584.
-    zero_spread = ppm.calibrate_potential_outcomes(
-        outcome,
-        ppm.TreatmentEffect(average_effect=-0.05, effect_standard_deviation=0.0),
-        scores,
-        scores,
-    )
-    np.testing.assert_allclose(zero_spread.treated_probabilities, [0.05, 0.25], atol=1e-10)
-    np.testing.assert_allclose(zero_spread.individual_effects, [-0.05, -0.05], atol=1e-10)
-    assert zero_spread.calibration["effect_odds_ratio"] == pytest.approx(
-        1.2813958438523105, rel=1e-8
-    )
-
-    # When two positive slopes match an interior target below s0, the smallest root wins.
-    interior = ppm.calibrate_potential_outcomes(
-        outcome,
-        ppm.TreatmentEffect(average_effect=-0.05, effect_standard_deviation=0.01),
-        scores,
-        scores,
-    )
-    assert float(np.std(interior.individual_effects)) == pytest.approx(0.01, abs=1e-10)
-    assert float(interior.calibration["effect_signal_coefficient"]) < float(
-        zero_spread.calibration["effect_signal_coefficient"]
-    )
-
-
-def test_treatment_calibration_preserves_ill_conditioned_continuous_moments() -> None:
-    nearly_equal = np.array([1.0, np.nextafter(1.0, 2.0)])
-    law = ppm.calibrate_potential_outcomes(
-        ppm.ContinuousOutcome(10.0, 5.0, effect=3.0),
-        ppm.TreatmentEffect(average_effect=-2.0, effect_standard_deviation=1.0),
-        nearly_equal,
-        nearly_equal,
-    )
-    np.testing.assert_allclose(law.untreated_means, [7.0, 13.0], atol=1e-12)
-    np.testing.assert_allclose(law.individual_effects, [-3.0, -1.0], atol=1e-12)
-    np.testing.assert_allclose(law.treated_means, [4.0, 12.0], atol=1e-12)
 
 
 def test_comonotonic_coupling_is_conditional_and_allows_population_rank_reversal() -> None:
@@ -313,7 +340,6 @@ def test_comonotonic_coupling_is_conditional_and_allows_population_rank_reversal
         np.array([-1.0, 1.0]),
     )
     drawn = ppm.draw_potential_outcomes(law, np.random.default_rng(0))
-    # Patient 0 starts higher untreated but ends lower treated; exact difference equals tau.
     assert drawn.untreated[0] > drawn.untreated[1]
     assert drawn.treated[0] < drawn.treated[1]
     np.testing.assert_allclose(drawn.treated - drawn.untreated, drawn.individual_effects)

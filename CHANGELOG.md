@@ -3,8 +3,9 @@
 ## Unreleased
 
 Five additions (sampled signal weights, weighted edge coverage, fixed population outcome laws,
-time-varying outcome laws and individual treatment effects); otherwise documentation. Existing
-results are unchanged.
+time-varying outcome laws and individual treatment effects), two numerical-precision fixes for
+ill-conditioned inputs, and documentation updates. Existing results on well-conditioned inputs are
+unchanged bit for bit; ill-conditioned feature columns and scores change as noted under Fixed.
 
 ### Added
 
@@ -21,9 +22,11 @@ results are unchanged.
 - Individual treatment effects: `TreatmentEffect`, `calibrate_potential_outcomes`,
   `draw_potential_outcomes`, `calibrate_treatment_population` and `draw_treatment_plasmode` (with
   return types and coupling alias in `pyplasmode.treatment`) for binary and continuous outcomes,
-  with separate risk (`truth`) and effect-modifier (`effect_truth`) signals, observable average
-  effect and heterogeneity targets, and explicit `"comonotonic"`, `"independent"` or
-  `"countermonotonic"` joint coupling between each patient's two potential outcomes.
+  with separate risk (`truth`) and effect-modifier (`effect_truth`) signals, `average_effect`,
+  signed `effect_log_odds` for binary outcomes (reporting the resulting risk-scale
+  `effect_standard_deviation`), `effect_standard_deviation` for continuous outcomes, and explicit
+  `"comonotonic"`, `"independent"` or `"countermonotonic"` joint coupling between each patient's
+  two potential outcomes.
 - `SampledWeights` draws the weights of a sparse, correlated or distributed signal from the seed:
   sizes evenly between two bounds, with positive or random signs. Pass it as `weights=` to test
   recovery when generating features differ in importance. It also works with
@@ -46,6 +49,17 @@ results are unchanged.
 
 ### Fixed
 
+- Feature standardisation in `materialize_truth` now uses reference-shifted scaling when a
+  non-constant feature column loses precision under naive mean/SD subtraction (such as values near
+  `1.0` separated by `1 ULP`, where opposing equal-weighted features previously gave distorted
+  probabilities instead of `0.5`), and rejects collinear weighted combinations that cancel to
+  floating-point noise as constant. Well-conditioned feature matrices are unchanged bit for bit.
+- Outcome score standardisation in `generate_outcome` and `calibrate_outcome` now raises
+  `CalibrationError` (asking the caller to rescale) instead of returning miscalibrated moments or
+  silently collapsing distinct scores (such as values near `1.0` separated by `1 ULP` or `±1e-200`)
+  to zero variance; Gaussian calibration also raises `CalibrationError` when an extreme target mean
+  prevents representing the requested standard deviation in float64. Well-conditioned scores are
+  unchanged bit for bit.
 - The front page said a single-metric evaluator returns a number; it returns a result object
   with the number in `value`.
 - The prose for `evaluate_panel` named the panel and the reference in the opposite order to the
