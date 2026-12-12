@@ -1,10 +1,14 @@
 # PyPlasmode
 
-A model can predict an outcome well while ranking the wrong features first. On real data, you
-usually cannot tell because the features that generated the outcome are unknown. With
-PyPlasmode, you provide a numeric feature matrix, choose which of its features generate an
-outcome and simulate the outcome. You can then measure how well a modelling procedure predicts
-the outcome and how many of the generating features it ranks first.
+We live in an age of accelerating research where the rate of production outstrips our ability to
+verify. This is true of humans and is increasingly true of AI agents. This is problematic for
+empirical sciences like biology and medicine because the goal of the analysis is to determine
+what matters and verifying this in reality takes years. We can evaluate predictive performance
+today on holdout data but we cannot evaluate claims about what drives outcomes in real data
+because we cannot know what is true. This library enables you to preserve the feature realism of
+your data and simulate the outcome based on a select number of features so you know exactly what
+is true and can evaluate any method, pipeline, or agent for how effectively it can recover these
+ground truth features: A discovery benchmark in your own data in silico.
 
 ![Keep your real data, plant an answer, score what comes back](assets/brand/three-steps.svg)
 

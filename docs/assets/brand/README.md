@@ -26,7 +26,7 @@ The same code is used in these files, the documentation theme and the figures.
 | `pyplasmode-lockup-dark.svg` | README header on dark pages, and the documentation sidebar |
 | `three-steps.svg` | README and documentation home page |
 | `planted-and-null.svg` | Coding agents page |
-| `social-card.png` | The repository's social preview image, set in the repository settings |
+| `social-card.png` | The repository's social preview image, set in the repository settings; carries the one-line description |
 | `pyplasmode.css` | Documentation theme colours and heading font |
 | `archivo-800.woff2` | Heading font: Archivo ExtraBold, Latin subset, under `archivo-OFL.txt` |
 
