@@ -6,6 +6,8 @@ and test; read recovery without comparing it with chance; or report a single sim
 [`skills/pyplasmode`](https://github.com/BradSegal/PyPlasmode/tree/main/skills/pyplasmode) skill
 gives the agent the workflow and the checks that prevent these mistakes.
 
+![Five datasets with a different answer planted in each, and one with nothing planted](assets/brand/planted-and-null.svg)
+
 The skill follows the open skill layout, a `SKILL.md` file and a `references` folder of complete
 recipes. If your coding agent supports this format, copy the folder into its skill directory, so
 that the agent loads the skill whenever a task matches its description. Otherwise, ask an agent with

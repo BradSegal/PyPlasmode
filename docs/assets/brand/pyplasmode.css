@@ -1,0 +1,63 @@
+/* PyPlasmode colours on the built-in readthedocs theme.
+   Purple is kept for the generating signal in figures, so links are blue. */
+@font-face {
+  font-family: "Archivo";
+  src: url("archivo-800.woff2") format("woff2");
+  font-weight: 800;
+  font-display: swap;
+}
+
+.wy-side-nav-search,
+.wy-nav-top {
+  background: #15224a;
+}
+
+.wy-nav-side,
+.rst-versions {
+  background: #0e1733;
+}
+
+.wy-side-nav-search > a img.logo {
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  padding: 0;
+  margin: 0 0 6px;
+  border-radius: 0;
+  background: transparent;
+}
+
+.wy-side-nav-search input[type="text"] {
+  border-color: #15224a;
+}
+
+a,
+.rst-content a {
+  color: #2a4fa8;
+}
+
+a:hover,
+.rst-content a:hover {
+  color: #15224a;
+}
+
+h1,
+h2,
+h3,
+h4,
+h5,
+h6,
+.rst-content h1,
+.rst-content h2,
+.rst-content h3,
+.rst-content h4 {
+  font-family: "Archivo", "Lato", "Helvetica Neue", Arial, sans-serif;
+  font-weight: 800;
+  letter-spacing: -0.015em;
+  color: #15224a;
+}
+
+.rst-content code,
+.rst-content tt {
+  color: #15224a;
+}

@@ -1,4 +1,9 @@
-# PyPlasmode
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/BradSegal/PyPlasmode/main/docs/assets/brand/pyplasmode-lockup-dark.svg">
+    <img alt="PyPlasmode" src="https://raw.githubusercontent.com/BradSegal/PyPlasmode/main/docs/assets/brand/pyplasmode-lockup-light.svg" width="440">
+  </picture>
+</h1>
 
 [![PyPI](https://img.shields.io/pypi/v/pyplasmode)](https://pypi.org/project/pyplasmode/)
 [![Python versions](https://img.shields.io/pypi/pyversions/pyplasmode)](https://pypi.org/project/pyplasmode/)
@@ -18,6 +23,8 @@ ones hard. The library was made for biomarker benchmarking. It takes a non-empty
 with one observation per row and a unique name for each feature. Use NaN for missing values.
 Infinite values are rejected. It does not fit models. You fit them with your own tools and give
 back their predictions, rankings or selected panels.
+
+![Keep your real data, plant an answer, score what comes back](https://raw.githubusercontent.com/BradSegal/PyPlasmode/main/docs/assets/brand/three-steps.svg)
 
 [![From observed measurements to simulated outcomes, model predictions and feature recovery](https://raw.githubusercontent.com/BradSegal/PyPlasmode/main/docs/assets/concepts/plasmode-workflow.png)](https://bradsegal.github.io/PyPlasmode/methods/)
 

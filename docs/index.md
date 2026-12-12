@@ -6,6 +6,8 @@ PyPlasmode, you provide a numeric feature matrix, choose which of its features g
 outcome and simulate the outcome. You can then measure how well a modelling procedure predicts
 the outcome and how many of the generating features it ranks first.
 
+![Keep your real data, plant an answer, score what comes back](assets/brand/three-steps.svg)
+
 A dataset of measured features combined with a simulated outcome is called a *plasmode*. Drawing
 whole rows preserves how measured features vary together, which is what makes it hard to select
 the right features in practice. The simulation allows you to set the signal, its strength and
