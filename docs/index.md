@@ -10,7 +10,7 @@ your data and simulate the outcome based on a select number of features so you k
 is true and can evaluate any method, pipeline, or agent for how effectively it can recover these
 ground truth features: A discovery benchmark in your own data in silico.
 
-![Keep your real data, plant an answer, score what comes back](assets/brand/three-steps.svg)
+![Five steps: sample whole rows, choose a signal, simulate the outcome, fit your own model, score recovery](assets/brand/how-it-works.svg)
 
 A dataset of measured features combined with a simulated outcome is called a *plasmode*. Drawing
 whole rows preserves how measured features vary together, which is what makes it hard to select
@@ -60,6 +60,8 @@ outcome.
 - The **outcome** is the response simulated from that score, with random variation.
 - **Recovery** is the fraction of the generating features in a selection.
 - A **panel** is a selected subset of features used to predict.
+
+![Generating features give one generating score per row; the outcome is simulated from that score](assets/brand/score-to-outcome.svg)
 
 1. Supply a numeric matrix with a name for each feature. Recovery is scored by matching your
    model's feature names against the signal's, so the names must be the same in both.

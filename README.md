@@ -29,7 +29,7 @@ with one observation per row and a unique name for each feature. Use NaN for mis
 Infinite values are rejected. It does not fit models. You fit them with your own tools and give
 back their predictions, rankings or selected panels.
 
-![Keep your real data, plant an answer, score what comes back](https://raw.githubusercontent.com/BradSegal/PyPlasmode/main/docs/assets/brand/three-steps.svg)
+![Five steps: sample whole rows, choose a signal, simulate the outcome, fit your own model, score recovery](https://raw.githubusercontent.com/BradSegal/PyPlasmode/main/docs/assets/brand/how-it-works.svg)
 
 [![From observed measurements to simulated outcomes, model predictions and feature recovery](https://raw.githubusercontent.com/BradSegal/PyPlasmode/main/docs/assets/concepts/plasmode-workflow.png)](https://bradsegal.github.io/PyPlasmode/methods/)
 
@@ -125,6 +125,8 @@ Vary the signal, the outcome and the evaluation to match the conditions your met
 - **Evaluation:** prediction accuracy, feature and group recovery, reconstruction of the
   generating score and stability across refits. Recovery can be compared with what random
   selection would achieve (recovery above chance), including when importance scores tie.
+
+![Null, sparse, correlated, distributed and interaction signals; purple columns are the generating features](https://raw.githubusercontent.com/BradSegal/PyPlasmode/main/docs/assets/brand/signal-structures.svg)
 
 [Methods](https://bradsegal.github.io/PyPlasmode/methods/) describes how datasets are generated.
 See also the [signal](https://bradsegal.github.io/PyPlasmode/truths/),

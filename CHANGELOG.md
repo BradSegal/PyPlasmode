@@ -24,6 +24,9 @@ Existing results are unchanged.
   observed data, purple for the generating signal, navy for what a method returned and teal for
   the simulated outcome. The gallery and validation figures are redrawn in those colours with
   their lettering saved as outlines, from unchanged tables.
+- Five step pictures in the same colours: the five steps on the README and home page, the signal
+  structures on the README, the generating score beside the definitions, whole-row sampling on
+  the methods page and recovery above chance on the evaluation page.
 - Every guide section says what it is for, gives the reason for each instruction and walks
   through its examples with their printed output. The tutorial reads as one lesson.
 - Public docstrings say what each name is and what each argument and result field means.

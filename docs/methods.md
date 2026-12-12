@@ -38,6 +38,8 @@ test faces the problem it would face on the real measurements. Which rows are dr
 often they are drawn can vary between draws, so a sample's correlations and missingness rates
 can differ a bit from the source's.
 
+![Whole rows are drawn from your data, some more than once, each keeping its values and missing entries](assets/brand/whole-rows.svg)
+
 ## Training, validation and test samples
 
 Separate samples answer the question "how do you test a model on rows it never saw while it was

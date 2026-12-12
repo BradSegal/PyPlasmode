@@ -160,6 +160,8 @@ percentage points better than chance, not 40. *Recovery above chance* is the obs
 minus the recovery expected from a random selection. The API calls this
 `chance_adjusted_recovery`.
 
+![A model's ten features contain 40% of the generating features and ten chosen at random contain 10%: 30 points above chance](assets/brand/above-chance.svg)
+
 The answer depends on what "random" means. If one kind of feature is more likely to be a
 generating feature, or easier to hit, then a selection that favours that kind can score well
 without having identified anything. A *stratum* is a label you give each feature to say which
