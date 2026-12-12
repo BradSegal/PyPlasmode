@@ -15,9 +15,15 @@ Existing results are unchanged.
 - `evaluate_graph_region` reports `weighted_edge_coverage`: the summed weight of the region's
   edges with both ends selected, divided by the summed weight of all the region's edges. Edge
   weights were stored but not used before. `edge_coverage` still counts every edge equally.
+- `examples/gallery_figures.py` draws the three gallery figures from the tables that
+  `pattern_gallery.py` writes.
 
 ### Changed
 
+- The documentation and README carry a PyPlasmode mark, a favicon and one colour code: grey for
+  observed data, purple for the generating signal, navy for what a method returned and teal for
+  the simulated outcome. The gallery and validation figures are redrawn in those colours with
+  their lettering saved as outlines, from unchanged tables.
 - Every guide section says what it is for, gives the reason for each instruction and walks
   through its examples with their printed output. The tutorial reads as one lesson.
 - Public docstrings say what each name is and what each argument and result field means.

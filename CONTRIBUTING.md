@@ -36,6 +36,10 @@ uv run check-wheel-contents dist/*.whl
 Run `uv run python examples/validation_vignette.py --output validation-output` to regenerate the
 synthetic validation figures and tables. The `validation` extra is included in the setup above.
 
+Run `uv run python examples/gallery_figures.py --tables docs/assets/patterns --output docs/assets/patterns`
+to redraw the gallery figures from their tables. New figures use the colours listed in
+`docs/assets/brand/README.md`.
+
 The local uv lock records your development environment. Supported dependency ranges are
 listed in `pyproject.toml`.
 

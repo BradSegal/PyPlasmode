@@ -224,10 +224,14 @@ def _figure(
         {
             "font.family": "sans-serif",
             "font.size": 8,
+            "text.color": "#15224A",
+            "axes.labelcolor": "#15224A",
+            "xtick.color": "#15224A",
+            "ytick.color": "#15224A",
             "axes.linewidth": 0.6,
             "axes.spines.top": False,
             "axes.spines.right": False,
-            "svg.fonttype": "none",
+            "svg.fonttype": "path",
             "pdf.fonttype": 42,
         }
     )
@@ -244,7 +248,7 @@ def _figure(
         positions,
         xerr=(estimates - low, high - estimates),
         fmt="o",
-        color="#0072B2",
+        color="#15224A",
         capsize=2,
         markersize=4,
         linewidth=0.9,
@@ -255,7 +259,7 @@ def _figure(
     axes[0].set_xlabel("Estimated minus generating coefficient")
     axes[0].set_title("Effect recovery", loc="left", fontsize=10, pad=12)
     deviations = np.array([float(row["standardized_deviation"]) for row in null])
-    axes[1].hist(deviations, bins=np.linspace(-4, 4, 17), color="#009E73", edgecolor="white")
+    axes[1].hist(deviations, bins=np.linspace(-4, 4, 17), color="#A6ADB8", edgecolor="white")
     axes[1].axvline(0, color="#333333", linewidth=0.6)
     axes[1].axvline(-3, color="#666666", linestyle="--", linewidth=0.7)
     axes[1].axvline(3, color="#666666", linestyle="--", linewidth=0.7)

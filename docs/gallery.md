@@ -106,3 +106,10 @@ python pattern_gallery.py --output gallery-data
 It writes the CSV tables and the calibrated parameters linked above to `gallery-data`. Edit the
 signal and outcome settings in the script, run it again and plot the new tables with your own
 plotting tools.
+
+The [figure script](https://github.com/BradSegal/PyPlasmode/blob/main/examples/gallery_figures.py)
+draws the three figures on this page from those tables. It needs matplotlib:
+
+```bash
+python gallery_figures.py --tables gallery-data --output gallery-figures
+```

@@ -54,6 +54,7 @@ jobs:
       - if: matrix.dependencies != 'core-minimum'
         run: python examples/benchmark_recovery_demo.py
       - run: python examples/pattern_gallery.py --output gallery-output
+      - run: python examples/gallery_figures.py --tables gallery-output --output gallery-output
       - run: python examples/validation_vignette.py --output validation-output
   distribution:
     runs-on: ubuntu-latest
