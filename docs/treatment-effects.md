@@ -103,9 +103,9 @@ PyPlasmode therefore requires this assumption to be explicit through `TreatmentE
 
 | `coupling` | Binary draw (`u0, u1 ~ Uniform(0, 1)`) | Continuous draw (`e0, e1 ~ Normal(0, residual_sd²)`) | Implication |
 | --- | --- | --- | --- |
-| `"comonotonic"` (default) | `Y(0) = (u0 < p0)`, `Y(1) = (u0 < p1)` | `e1 = e0` | Fréchet upper bound; rank preservation and individual monotonicity; `Y(1) - Y(0) = tau` for continuous outcomes and `Y(1) = Y(0)` when `tau = 0`. |
+| `"comonotonic"` (default) | `Y(0) = (u0 < p0)`, `Y(1) = (u0 < p1)` | `e1 = e0` | Conditional Fréchet upper bound given `X`: shared residual ranks within features; `Y(1) - Y(0) = tau` for continuous outcomes, and for each binary patient `Y(1) <= Y(0)` when `tau <= 0` and `Y(1) >= Y(0)` when `tau >= 0` (`Y(1) = Y(0)` when `tau = 0`). When `tau` varies with features, population ranks across patients can still reverse and effects can take opposite signs. |
 | `"independent"` | Independent `u0` and `u1` | Independent `e0` and `e1` | Conditional independence `Y(0) ⊥ Y(1) | X`; no shared unobserved frailty beyond `X`. |
-| `"countermonotonic"` | `Y(0) = (u0 < p0)`, `Y(1) = (u0 >= 1 - p1)` | `e1 = -e0` | Fréchet lower bound; maximally opposed individual realisations. |
+| `"countermonotonic"` | `Y(0) = (u0 < p0)`, `Y(1) = (u0 >= 1 - p1)` | `e1 = -e0` | Conditional Fréchet lower bound given `X`; maximally opposed individual realisations. |
 
 Every marginal truth — `untreated_probabilities`, `treated_probabilities`, `untreated_means`,
 `treated_means`, `individual_effects` and `average_effect` — is identical under all three
@@ -128,9 +128,13 @@ standardised effect-modifier score (`effect_truth.signal`, or zeros when null).
   `p1_i = expit(eta0_i + gamma0 + beta_effect * z_effect_i)`, which keeps every `p1_i` strictly
   inside `(0, 1)`. For any `beta_effect`, calibration solves `gamma0` so
   `mean(p1 - p0) = average_effect` (requiring `0 < probability + average_effect < 1`). Setting
-  `effect_odds_ratio` fixes `beta_effect = log(effect_odds_ratio)`. Setting
-  `effect_standard_deviation` solves `beta_effect >= 0` in `[0, 8]` so
-  `std(p1 - p0) = effect_standard_deviation`; because a constant treatment odds ratio on varying
-  baseline risk already implies some risk-difference spread `s0 >= 0`, requesting a target below
-  `s0` or above the bracket ceiling raises `CalibrationError`. To invert which direction of
-  `effect_truth` lowers risk, negate its weights or pass `effect_odds_ratio < 1`.
+  `effect_odds_ratio` fixes `beta_effect = log(effect_odds_ratio)`. Because `beta_effect` acts on
+  the treatment log-odds (`logit(p1) - logit(p0)`), a positive slope raises the treatment log-odds
+  at fixed baseline risk; when `z_effect` correlates with baseline risk `p0`, baseline risk scaling
+  can still make the absolute risk difference `p1 - p0` fall as `z_effect` rises at small positive
+  slopes, or reduce `std(p1 - p0)` to an interior minimum before rising again. Setting
+  `effect_standard_deviation` searches `beta_effect` in `[0, 8]` (including interior solutions
+  below the constant-odds-ratio spread) and selects the smallest non-negative solution when
+  multiple roots exist; targets outside the attainable range on `[0, 8]` raise `CalibrationError`.
+  To invert how `effect_truth` shifts the treatment log-odds, negate its weights or pass
+  `effect_odds_ratio < 1`.

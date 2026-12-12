@@ -184,7 +184,8 @@ def test_temporal_law_and_draws_compose_for_every_outcome_family(family: str) ->
     assert study.periods[:40] == ("2023",) * 40
     assert study.periods[40:70] == ("2024",) * 30
     assert study.periods[70:] == ("2025",) * 50
-    assert study.calibration_for("2025") == temporal.period_calibrations["2025"]
+    assert study.period_calibrations["2025"] == temporal.period_calibrations["2025"]
+    assert study.period_calibrations == temporal.period_calibrations
     assert asdict(study)["seed"] == 8
 
     indexed = ppm.draw_temporal_plasmode(temporal, indices=[0, 150, 300], seed=9)
@@ -344,7 +345,7 @@ def test_transport_preserves_signal_for_every_builtin_truth_structure(truth: ppm
     )
 
 
-def test_temporal_weighted_per_period_draw_and_non_logit_binary_transport() -> None:
+def test_temporal_non_logit_binary_transport_and_no_duplicate_weights_path() -> None:
     population, periods = _temporal_population()
     temporal = ppm.calibrate_temporal_population(
         population,
@@ -357,14 +358,155 @@ def test_temporal_weighted_per_period_draw_and_non_logit_binary_transport() -> N
         ),
         seed=4,
     )
-    weights = np.ones(population.sample_count)
-    weights[:100] = 0.0
     study = ppm.draw_temporal_plasmode(
         temporal,
         sample_sizes={"2023": 20, "2025": 25},
         seed=6,
-        weights=weights,
     )
     assert study.X.shape == (45, 4)
-    assert np.all(study.source_indices[:20] >= 100)
     assert study.outcome.calibration.family == "temporal_binary"
+    with pytest.raises(TypeError, match="weights"):
+        ppm.draw_temporal_plasmode(  # type: ignore[call-arg]
+            temporal,
+            sample_size=20,
+            seed=6,
+            weights=np.ones(population.sample_count),
+        )
+
+
+def test_pooled_survival_auc_is_omitted_when_drawn_periods_use_different_horizons() -> None:
+    population = ppm.Population(np.zeros((4, 1)), ("x",))
+    risks = {ppm.days(1): 0.1, ppm.days(10): 0.9}
+    temporal = ppm.calibrate_temporal_population(
+        population,
+        periods=("A", "A", "B", "B"),
+        truth=ppm.NullTruth(),
+        period_specs=(
+            ppm.PeriodSpec(
+                "A",
+                outcome=ppm.TimeToEventOutcome(
+                    risks,
+                    hazard_ratio=1.0,
+                    auc_horizon=ppm.days(1),
+                    administrative_horizon=ppm.days(11),
+                ),
+            ),
+            ppm.PeriodSpec(
+                "B",
+                outcome=ppm.TimeToEventOutcome(
+                    risks,
+                    hazard_ratio=1.0,
+                    auc_horizon=ppm.days(10),
+                    administrative_horizon=ppm.days(11),
+                ),
+            ),
+        ),
+        seed=0,
+    )
+    assert temporal.period_calibrations["A"].oracle_auc == pytest.approx(0.5)
+    assert temporal.period_calibrations["B"].oracle_auc == pytest.approx(0.5)
+
+    pooled = ppm.draw_temporal_plasmode(temporal, indices=[0, 1, 2, 3], seed=2)
+    assert pooled.outcome.calibration.oracle_auc is None
+    assert "auc_horizon" in str(pooled.outcome.calibration["pooled_oracle_auc_reason"])
+
+    single_period = ppm.draw_temporal_plasmode(temporal, indices=[0, 1], seed=2)
+    assert single_period.outcome.calibration.oracle_auc == pytest.approx(0.5)
+    assert single_period.outcome.calibration["auc_horizon_days"] == pytest.approx(1.0)
+
+    # Common horizon across periods yields an exact pooled oracle AUC of 0.5.
+    common = ppm.calibrate_temporal_population(
+        population,
+        periods=("A", "A", "B", "B"),
+        truth=ppm.NullTruth(),
+        period_specs=(
+            ppm.PeriodSpec(
+                "A",
+                outcome=ppm.TimeToEventOutcome(
+                    risks,
+                    hazard_ratio=1.0,
+                    auc_horizon=ppm.days(10),
+                    administrative_horizon=ppm.days(11),
+                ),
+            ),
+            ppm.PeriodSpec(
+                "B",
+                outcome=ppm.TimeToEventOutcome(
+                    risks,
+                    hazard_ratio=1.0,
+                    auc_horizon=ppm.days(10),
+                    administrative_horizon=ppm.days(11),
+                ),
+            ),
+        ),
+        seed=0,
+    )
+    common_draw = ppm.draw_temporal_plasmode(common, indices=[0, 1, 2, 3], seed=2)
+    assert common_draw.outcome.calibration.oracle_auc == pytest.approx(0.5)
+    assert common_draw.outcome.calibration["auc_horizon_days"] == pytest.approx(10.0)
+
+
+def test_transport_preserves_saved_scaling_for_identical_boundary_rows() -> None:
+    x = np.arange(41.0, dtype=np.float64)[:, None]
+    population = ppm.Population(np.vstack((x, x)), ("x",))
+    temporal = ppm.calibrate_temporal_population(
+        population,
+        periods=("A",) * 41 + ("B",) * 41,
+        truth=ppm.SparseTruth(features=("x",)),
+        period_specs=(
+            ppm.PeriodSpec(
+                "A", outcome=ppm.BinaryOutcome(probability=0.5, risk_difference=0.29580398915498085)
+            ),
+            ppm.PeriodSpec("B"),
+        ),
+        seed=0,
+    )
+    np.testing.assert_array_equal(temporal.probabilities[:41], temporal.probabilities[41:])
+    assert float(temporal.probabilities[0]) == pytest.approx(0.0, abs=1e-12)
+    assert float(temporal.probabilities[40]) == pytest.approx(1.0, abs=1e-12)
+
+
+def test_gaussian_transport_accepts_integer_mean_and_recomputes_period_variance_explained() -> None:
+    population = ppm.Population(np.array([[-1.0], [1.0], [1.0], [1.0], [-1.0], [1.0]]), ("x",))
+    temporal = ppm.calibrate_temporal_population(
+        population,
+        periods=("A", "A", "B", "B", "C", "C"),
+        truth=ppm.SparseTruth(features=("x",)),
+        period_specs=(
+            ppm.PeriodSpec("A", outcome=ppm.ContinuousOutcome(100, 5, effect=3)),
+            ppm.PeriodSpec("B"),
+            ppm.PeriodSpec("C"),
+        ),
+        seed=0,
+    )
+    np.testing.assert_allclose(temporal.means[:2], [97.0, 103.0], atol=1e-12)
+    np.testing.assert_allclose(temporal.means[2:4], [103.0, 103.0], atol=1e-12)
+    assert temporal.period_calibrations["A"]["variance_explained"] == pytest.approx(0.36)
+    assert temporal.period_calibrations["B"]["variance_explained"] == pytest.approx(0.0)
+    assert temporal.period_calibrations["B"]["source_variance_explained"] == pytest.approx(0.36)
+    assert temporal.period_calibrations["C"]["variance_explained"] == pytest.approx(0.36)
+    assert temporal.period_calibrations["C"]["source_variance_explained"] == pytest.approx(0.36)
+
+
+@pytest.mark.parametrize(
+    "bad_periods",
+    [
+        ["a", np.nan],
+        ["a", None],
+        np.array(["a", np.nan], dtype=object),
+        "ab",
+    ],
+)
+def test_missing_or_non_string_period_labels_are_rejected(bad_periods: object) -> None:
+    population = ppm.Population(np.zeros((2, 1)), ("x",))
+    with pytest.raises(ValueError, match="periods"):
+        ppm.calibrate_temporal_population(
+            population,
+            periods=bad_periods,  # type: ignore[arg-type]
+            truth=ppm.NullTruth(),
+            period_specs=(
+                ppm.PeriodSpec("a", outcome=ppm.BinaryOutcome(0.1, odds_ratio=1.0)),
+                ppm.PeriodSpec("nan", outcome=ppm.BinaryOutcome(0.7, odds_ratio=1.0)),
+            ),
+            seed=0,
+        )

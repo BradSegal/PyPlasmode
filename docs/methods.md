@@ -150,8 +150,33 @@ print(
 
 Both studies draw from the same solved odds ratio (3.68) and the same per-row probabilities in
 `fixed_law.outcome_law.probabilities`; only the sampled patients and their Bernoulli realisations
-change from draw to draw. For laws that change across periods, see
-[Outcome laws over time](temporal.md).
+change from draw to draw.
+
+When the conditional outcome law stays fixed on a single feature table and only the mix of
+patients shifts over time, calibrate once and pass each period's case-mix weights to
+`draw_plasmode`:
+
+```python
+case_mix_pop = ppm.Population(np.array([[-1.0], [1.0]]), ("A",))
+case_mix_law = ppm.calibrate_population(
+    case_mix_pop,
+    truth=ppm.SparseTruth(features=("A",)),
+    outcome=ppm.BinaryOutcome(probability=0.5, odds_ratio=3.0),
+    seed=0,
+)
+early = ppm.draw_plasmode(case_mix_law, sample_size=10_000, weights=(3.0, 1.0), seed=1)
+late = ppm.draw_plasmode(case_mix_law, sample_size=10_000, weights=(1.0, 3.0), seed=1)
+print(
+    round(float(early.outcome.values.mean()), 3),
+    round(float(late.outcome.values.mean()), 3),
+)
+# 0.38 0.619
+```
+
+Here the two rows have fixed probabilities 0.25 and 0.75, so reweighting `(3, 1)` then `(1, 3)`
+shifts the exact marginal event rate from 0.375 to 0.625 without creating a second table or
+recalibrating. For patients that already carry period labels and laws whose rate, effect or signal
+may also change, see [Outcome laws over time](temporal.md).
 
 ## Signal construction
 

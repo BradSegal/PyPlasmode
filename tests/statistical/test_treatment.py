@@ -5,6 +5,11 @@ import pytest
 import statsmodels.api as sm
 
 import pyplasmode as ppm
+from pyplasmode.treatment import (
+    BinaryPotentialOutcomes,
+    BinaryPotentialOutcomesLaw,
+    ContinuousPotentialOutcomes,
+)
 
 pytestmark = pytest.mark.statistical
 
@@ -35,7 +40,7 @@ def test_continuous_treatment_effects_match_ols_interaction_reference_and_coupli
         study = ppm.draw_treatment_plasmode(
             calibrated, indices=np.arange(population.sample_count), seed=5
         )
-        assert isinstance(study.outcome, ppm.ContinuousPotentialOutcomes)
+        assert isinstance(study.outcome, ContinuousPotentialOutcomes)
         realized_diff = study.outcome.treated - study.outcome.untreated
         assert float(realized_diff.mean()) == pytest.approx(-6.0, abs=0.25)
         residual_diff = realized_diff - study.outcome.individual_effects
@@ -56,7 +61,7 @@ def test_continuous_treatment_effects_match_ols_interaction_reference_and_coupli
     study = ppm.draw_treatment_plasmode(
         calibrated, indices=np.arange(population.sample_count), seed=9
     )
-    assert isinstance(study.outcome, ppm.ContinuousPotentialOutcomes)
+    assert isinstance(study.outcome, ContinuousPotentialOutcomes)
     assign = np.random.default_rng(10).integers(0, 2, size=population.sample_count)
     observed = np.where(assign == 1, study.outcome.treated, study.outcome.untreated)
     design = np.column_stack(
@@ -92,13 +97,13 @@ def test_binary_treatment_effects_match_logit_reference_and_frechet_couplings() 
             ),
             seed=7,
         )
-        assert isinstance(calibrated.outcome_law, ppm.BinaryPotentialOutcomesLaw)
+        assert isinstance(calibrated.outcome_law, BinaryPotentialOutcomesLaw)
         p0 = calibrated.outcome_law.untreated_probabilities
         p1 = calibrated.outcome_law.treated_probabilities
         study = ppm.draw_treatment_plasmode(
             calibrated, indices=np.arange(population.sample_count), seed=8
         )
-        assert isinstance(study.outcome, ppm.BinaryPotentialOutcomes)
+        assert isinstance(study.outcome, BinaryPotentialOutcomes)
         both_events = float(np.mean((study.outcome.untreated == 1) & (study.outcome.treated == 1)))
         if coupling == "comonotonic":
             expected_both = float(np.mean(np.minimum(p0, p1)))
@@ -123,7 +128,7 @@ def test_binary_treatment_effects_match_logit_reference_and_frechet_couplings() 
     study = ppm.draw_treatment_plasmode(
         calibrated, indices=np.arange(population.sample_count), seed=11
     )
-    assert isinstance(study.outcome, ppm.BinaryPotentialOutcomes)
+    assert isinstance(study.outcome, BinaryPotentialOutcomes)
     assign = np.random.default_rng(12).integers(0, 2, size=population.sample_count)
     observed = np.where(assign == 1, study.outcome.treated, study.outcome.untreated)
     design = np.column_stack(
@@ -163,7 +168,7 @@ def test_zero_ate_with_heterogeneity_recovers_zero_average_and_nonzero_modifier(
     study = ppm.draw_treatment_plasmode(
         calibrated, indices=np.arange(population.sample_count), seed=2
     )
-    assert isinstance(study.outcome, ppm.BinaryPotentialOutcomes)
+    assert isinstance(study.outcome, BinaryPotentialOutcomes)
     assert float(np.mean(study.outcome.treated - study.outcome.untreated)) == pytest.approx(
         0.0, abs=0.01
     )
@@ -184,7 +189,7 @@ def test_zero_ate_with_heterogeneity_recovers_zero_average_and_nonzero_modifier(
     null_study = ppm.draw_treatment_plasmode(
         null_calibrated, indices=np.arange(population.sample_count), seed=3
     )
-    assert isinstance(null_study.outcome, ppm.BinaryPotentialOutcomes)
+    assert isinstance(null_study.outcome, BinaryPotentialOutcomes)
     assert float(
         np.mean(null_study.outcome.treated - null_study.outcome.untreated)
     ) == pytest.approx(0.0, abs=0.01)

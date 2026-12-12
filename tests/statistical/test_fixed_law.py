@@ -5,6 +5,7 @@ import pytest
 import statsmodels.api as sm
 
 import pyplasmode as ppm
+from pyplasmode.outcomes import BinaryOutcomeLaw
 
 pytestmark = pytest.mark.statistical
 
@@ -18,7 +19,7 @@ def test_fixed_population_law_matches_statsmodels_logit_reference_and_stays_fixe
         outcome=ppm.BinaryOutcome(probability=0.18, odds_ratio=2.2),
         seed=5,
     )
-    assert isinstance(law.outcome_law, ppm.BinaryOutcomeLaw)
+    assert isinstance(law.outcome_law, BinaryOutcomeLaw)
     expected_intercept = float(law.calibration["intercept"])
 
     draws = [ppm.draw_plasmode(law, sample_size=40_000, seed=seed) for seed in (10, 11)]
@@ -56,7 +57,7 @@ def test_weighted_draw_from_fixed_law_matches_analytical_weighted_prevalence() -
         outcome=ppm.BinaryOutcome(probability=0.15, odds_ratio=2.5),
         seed=3,
     )
-    assert isinstance(law.outcome_law, ppm.BinaryOutcomeLaw)
+    assert isinstance(law.outcome_law, BinaryOutcomeLaw)
     weights = np.exp(0.7 * population.X[:, 0])
     analytical_rate = float(np.sum(weights * law.outcome_law.probabilities) / np.sum(weights))
 
@@ -64,3 +65,22 @@ def test_weighted_draw_from_fixed_law_matches_analytical_weighted_prevalence() -
     assert isinstance(study.outcome, ppm.BinaryGeneratedOutcome)
     assert float(study.outcome.values.mean()) == pytest.approx(analytical_rate, abs=0.01)
     assert analytical_rate > 0.20
+
+
+def test_static_table_case_mix_shift_via_weighted_draws_matches_exact_rates() -> None:
+    population = ppm.Population(np.array([[-1.0], [1.0]]), ("x",))
+    law = ppm.calibrate_population(
+        population,
+        truth=ppm.SparseTruth(features=("x",)),
+        outcome=ppm.BinaryOutcome(probability=0.5, odds_ratio=3.0),
+        seed=0,
+    )
+    assert isinstance(law.outcome_law, BinaryOutcomeLaw)
+    np.testing.assert_allclose(law.outcome_law.probabilities, [0.25, 0.75], atol=1e-12)
+
+    early = ppm.draw_plasmode(law, sample_size=50_000, weights=(3.0, 1.0), seed=1)
+    late = ppm.draw_plasmode(law, sample_size=50_000, weights=(1.0, 3.0), seed=1)
+    assert isinstance(early.outcome, ppm.BinaryGeneratedOutcome)
+    assert isinstance(late.outcome, ppm.BinaryGeneratedOutcome)
+    assert float(early.outcome.values.mean()) == pytest.approx(0.375, abs=0.01)
+    assert float(late.outcome.values.mean()) == pytest.approx(0.625, abs=0.01)

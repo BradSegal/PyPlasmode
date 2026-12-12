@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Literal, overload
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
-from scipy.optimize import brentq
+from scipy.optimize import brentq, minimize_scalar
 from scipy.special import expit
 
 from pyplasmode._validation import integer
@@ -23,6 +24,7 @@ from pyplasmode.outcomes import (
     OutcomeSpecificationError,
     ParameterValue,
     _check_expected,
+    _float_param,
     _logit_intercept,
     _oracle_auc,
     _readonly,
@@ -44,11 +46,14 @@ class TreatmentEffect:
     identify the joint distribution linking the two potential outcomes of one patient. The
     `coupling` setting states that untestable joint assumption explicitly:
 
-    - `"comonotonic"` (default): shared latent uniform or shared residual noise (Fréchet upper
-      bound; preserves individual rank and implies individual-level monotonicity).
+    - `"comonotonic"` (default): shared latent uniform or shared residual noise (conditional
+      Fréchet upper bound given features). Conditional on features, residual ranks match across
+      arms and each binary patient's realised direction follows the sign of their own `tau_i`;
+      when treatment effects vary with features, population ranks across patients can still
+      reverse and individual effects can take opposite signs.
     - `"independent"`: conditional independence given features (`Y(0) ⊥ Y(1) | X`).
-    - `"countermonotonic"`: opposite latent uniform or negated residual noise (Fréchet lower
-      bound).
+    - `"countermonotonic"`: opposite latent uniform or negated residual noise (conditional Fréchet
+      lower bound given features).
 
     Marginal truths (`untreated_probabilities`, `treated_probabilities`, `untreated_means`,
     `treated_means` and `individual_effects`) are identical under all three couplings.
@@ -59,12 +64,16 @@ class TreatmentEffect:
             outcomes).
         effect_standard_deviation: Target population standard deviation of individual treatment
             effects `SD(E[Y(1) - Y(0) | X])`, finite and non-negative. Works for both binary and
-            continuous outcomes. Mutually exclusive with `effect_odds_ratio`.
+            continuous outcomes. For binary outcomes, searches non-negative treatment log-odds
+            slopes in `[0, 8]` and chooses the smallest non-negative solution when multiple roots
+            exist. Mutually exclusive with `effect_odds_ratio`.
         effect_odds_ratio: Positive finite multiplier on the treatment odds ratio per standard
-            deviation of the effect-modifier signal (binary outcomes only). Mutually exclusive
-            with `effect_standard_deviation`. When both heterogeneity fields are `None`, continuous
-            outcomes have zero effect spread and binary outcomes have a constant treatment odds
-            ratio (`effect_odds_ratio = 1.0`).
+            deviation of the effect-modifier signal (binary outcomes only). A ratio above one
+            raises the treatment log-odds at fixed baseline risk; when the modifier correlates
+            with baseline risk, absolute risk differences may still move in the opposite direction
+            at small positive slopes. Mutually exclusive with `effect_standard_deviation`. When
+            both heterogeneity fields are `None`, continuous outcomes have zero effect spread and
+            binary outcomes have a constant treatment odds ratio (`effect_odds_ratio = 1.0`).
         coupling: Joint assumption linking `(Y_i(0), Y_i(1))` for the same patient.
     """
 
@@ -327,6 +336,127 @@ def _treated_binary_probabilities(
     return gamma0, expit(gamma0 + offset)
 
 
+def _find_extremum(
+    func: Callable[[float], float],
+    lo: float,
+    hi: float,
+    *,
+    minimize: bool,
+) -> tuple[float, float]:
+    """Locate a 1D extremum on [lo, hi] to near machine precision."""
+    objective = func if minimize else (lambda x: -func(x))
+    opt = minimize_scalar(objective, bounds=(lo, hi), method="bounded", options={"xatol": 1e-12})
+    center = float(opt.x)
+    # Polish past SciPy's sqrt(eps) Brent tolerance using golden-section search.
+    left = max(lo, center - 1e-6)
+    right = min(hi, center + 1e-6)
+    phi = (np.sqrt(5.0) - 1.0) / 2.0
+    x1 = right - phi * (right - left)
+    x2 = left + phi * (right - left)
+    f1 = objective(x1)
+    f2 = objective(x2)
+    for _ in range(40):
+        if f1 < f2:
+            right = x2
+            x2, f2 = x1, f1
+            x1 = right - phi * (right - left)
+            f1 = objective(x1)
+        else:
+            left = x1
+            x1, f1 = x2, f2
+            x2 = left + phi * (right - left)
+            f2 = objective(x2)
+    best_x = x1 if f1 < f2 else x2
+    best_value = func(best_x)
+    return float(best_x), float(best_value)
+
+
+def _solve_binary_effect_coefficient(
+    eta0: NDArray[np.float64],
+    p0: NDArray[np.float64],
+    z_effect: NDArray[np.float64],
+    treated_target: float,
+    target_sd: float,
+    *,
+    s0: float,
+) -> float:
+    """Find the smallest non-negative treatment log-odds slope in [0, 8] matching `target_sd`."""
+    if np.isclose(target_sd, s0, rtol=1e-10, atol=1e-12):
+        return 0.0
+    if np.ptp(z_effect) == 0.0:
+        raise CalibrationError(
+            "effect_standard_deviation differing from constant-odds-ratio heterogeneity is "
+            "unattainable with a constant effect signal"
+        )
+    limit = 8.0
+
+    def spread(beta: float) -> float:
+        _, candidate = _treated_binary_probabilities(eta0, z_effect, beta, treated_target)
+        return float(np.std(candidate - p0))
+
+    grid = (0.0, 0.05, 0.15, 0.3, 0.5, 0.8, 1.2, 1.8, 2.5, 3.5, 5.0, 6.5, limit)
+    values = [s0, *(spread(beta) for beta in grid[1:])]
+    diffs = [value - target_sd for value in values]
+    for index in range(len(grid) - 1):
+        left_b, right_b = grid[index], grid[index + 1]
+        left_d, right_d = diffs[index], diffs[index + 1]
+        if np.isclose(right_d, 0.0, rtol=1e-10, atol=1e-12):
+            return right_b
+        if (left_d < 0.0 < right_d) or (left_d > 0.0 > right_d):
+            return float(
+                brentq(
+                    lambda beta: spread(beta) - target_sd,
+                    left_b,
+                    right_b,
+                    xtol=1e-12,
+                    rtol=1e-12,
+                )
+            )
+
+    if target_sd < s0:
+        best_index = int(np.argmin(values))
+        lo = grid[max(0, best_index - 1)]
+        hi = grid[min(len(grid) - 1, best_index + 1)]
+        beta_min, s_min = _find_extremum(spread, lo, hi, minimize=True)
+        if np.isclose(s_min, target_sd, rtol=1e-8, atol=1e-10):
+            return beta_min
+        if s_min < target_sd:
+            return float(
+                brentq(
+                    lambda beta: spread(beta) - target_sd,
+                    lo,
+                    beta_min,
+                    xtol=1e-12,
+                    rtol=1e-12,
+                )
+            )
+        raise CalibrationError(
+            f"effect_standard_deviation {target_sd:g} is below the minimum attainable spread "
+            f"({s_min:g}) in the supported log-odds bracket [0, {limit:g}]"
+        )
+
+    best_index = int(np.argmax(values))
+    lo = grid[max(0, best_index - 1)]
+    hi = grid[min(len(grid) - 1, best_index + 1)]
+    beta_max, s_max = _find_extremum(spread, lo, hi, minimize=False)
+    if np.isclose(s_max, target_sd, rtol=1e-8, atol=1e-10):
+        return beta_max
+    if s_max > target_sd:
+        return float(
+            brentq(
+                lambda beta: spread(beta) - target_sd,
+                lo,
+                beta_max,
+                xtol=1e-12,
+                rtol=1e-12,
+            )
+        )
+    raise CalibrationError(
+        f"effect_standard_deviation {target_sd:g} exceeds the maximum attainable spread "
+        f"({s_max:g}) in the supported log-odds bracket [0, {limit:g}]"
+    )
+
+
 def _calibrate_binary_potential_outcomes(
     outcome: BinaryOutcome,
     treatment: TreatmentEffect,
@@ -345,10 +475,8 @@ def _calibrate_binary_potential_outcomes(
         raise CalibrationError(
             "treated average probability (baseline probability + average_effect) must lie in (0, 1)"
         )
-    raw_intercept = baseline.calibration["intercept"]
-    raw_beta0 = baseline.calibration["signal_coefficient"]
-    if not isinstance(raw_intercept, float) or not isinstance(raw_beta0, float):
-        raise RuntimeError("binary baseline calibration parameters are malformed")
+    raw_intercept = _float_param(baseline.calibration, "intercept")
+    raw_beta0 = _float_param(baseline.calibration, "signal_coefficient")
     if baseline.calibration.family == "bernoulli_logit":
         eta0 = raw_intercept + raw_beta0 * baseline.signal
     else:
@@ -380,34 +508,13 @@ def _calibrate_binary_potential_outcomes(
                 eta0, z_effect, 0.0, treated_target
             )
             s0 = float(np.std(p1_zero - p0))
-        if np.isclose(target_sd, s0, rtol=1e-10, atol=1e-12):
-            beta_effect = 0.0
+        beta_effect = _solve_binary_effect_coefficient(
+            eta0, p0, z_effect, treated_target, target_sd, s0=s0
+        )
+        if beta_effect == 0.0:
             gamma0 = gamma0_zero
             p1 = p1_zero
-        elif target_sd < s0:
-            raise CalibrationError(
-                f"effect_standard_deviation {target_sd:g} is below the baseline-risk "
-                f"heterogeneity ({s0:g}) implied by a constant treatment odds ratio; omit "
-                f"effect_standard_deviation for a constant odds ratio or request at least {s0:g}"
-            )
         else:
-            if np.ptp(z_effect) == 0.0:
-                raise CalibrationError(
-                    "effect_standard_deviation above constant-odds-ratio heterogeneity is "
-                    "unattainable with a constant effect signal"
-                )
-            limit = 8.0
-
-            def objective(beta: float) -> float:
-                _, candidate = _treated_binary_probabilities(eta0, z_effect, beta, treated_target)
-                return float(np.std(candidate - p0)) - target_sd
-
-            if objective(limit) < 0.0:
-                raise CalibrationError(
-                    f"effect_standard_deviation {target_sd:g} is unattainable in the supported "
-                    f"log-odds bracket [0, {limit:g}]"
-                )
-            beta_effect = float(brentq(objective, 0.0, limit, xtol=1e-12, rtol=1e-12))
             gamma0, p1 = _treated_binary_probabilities(eta0, z_effect, beta_effect, treated_target)
         tau = p1 - p0
         _check_expected("effect_standard_deviation", target_sd, float(np.std(tau)))

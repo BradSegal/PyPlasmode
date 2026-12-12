@@ -677,7 +677,23 @@ def _signal_stats(values: NDArray[np.float64]) -> tuple[NDArray[np.float64], flo
     spread = float(np.std(signal))
     if spread == 0.0:
         return np.zeros_like(signal), center, 0.0
-    return (signal - center) / spread, center, spread
+    z = (signal - center) / spread
+    if np.isclose(float(np.mean(z)), 0.0, atol=1e-10) and np.isclose(
+        float(np.std(z)), 1.0, rtol=1e-8, atol=1e-10
+    ):
+        return z, center, spread
+    reference = float(signal[0])
+    shifted = signal - reference
+    offset = float(np.mean(shifted))
+    centered = shifted - offset
+    peak = float(np.max(np.abs(centered)))
+    if peak == 0.0:
+        return np.zeros_like(signal), reference + offset, 0.0
+    scaled = centered / peak
+    scaled_spread = float(np.sqrt(np.mean(scaled * scaled)))
+    if scaled_spread == 0.0:
+        return np.zeros_like(signal), reference + offset, 0.0
+    return scaled / scaled_spread, reference + offset, peak * scaled_spread
 
 
 def _signal(values: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -879,11 +895,17 @@ def _calibrate_continuous(
         target_r2 = float(spec.variance_explained)
         effect = float(spec.standard_deviation * np.sqrt(target_r2))
         residual_sd = float(spec.standard_deviation * np.sqrt(1.0 - target_r2))
-    means = spec.mean + effect * z
+    mean_target = float(spec.mean)
+    sd_target = float(spec.standard_deviation)
+    means = mean_target + effect * z
+    expected_mean = float(np.mean(means))
+    expected_sd = float(np.sqrt(float(np.var(means)) + residual_sd**2))
+    _check_expected("mean", mean_target, expected_mean)
+    _check_expected("standard_deviation", sd_target, expected_sd)
     calibration = CalibrationResult(
         "gaussian",
         (
-            ("intercept", spec.mean),
+            ("intercept", mean_target),
             ("signal_coefficient", effect),
             ("residual_standard_deviation", residual_sd),
             ("variance_explained", target_r2),
@@ -1022,9 +1044,9 @@ def _generate_ordinal(
 ) -> OrdinalGeneratedOutcome:
     law = _calibrate_ordinal(spec, z, 0.0, 1.0 if np.ptp(z) > 0.0 else 0.0)
     raw_thresholds = law.calibration["thresholds"]
-    raw_beta = law.calibration["signal_coefficient"]
-    if not isinstance(raw_thresholds, tuple) or not isinstance(raw_beta, float):
+    if not isinstance(raw_thresholds, tuple):
         raise RuntimeError("ordinal calibration parameters are malformed")
+    raw_beta = _float_param(law.calibration, "signal_coefficient")
     conditional_cdf = np.column_stack([expit(value - raw_beta * z) for value in raw_thresholds])
     uniforms = rng.random(z.size)
     codes = np.sum(uniforms[:, None] > conditional_cdf, axis=1).astype(np.int64)
@@ -1246,22 +1268,31 @@ def _select_row_indices(size: int, indices: ArrayLike | None) -> NDArray[np.int6
     return selected
 
 
+def _float_param(calibration: CalibrationResult, name: str) -> float:
+    value = calibration[name]
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise RuntimeError(f"{calibration.family} calibration parameter {name!r} is malformed")
+    return float(value)
+
+
 def _transport_outcome_law(law: OutcomeLaw, new_signal: NDArray[np.float64]) -> OutcomeLaw:
-    """Evaluate a calibrated outcome law on a pre-scaled score without recalibrating."""
-    z = np.asarray(new_signal, dtype=np.float64)
-    if z.ndim != 1 or not z.size or not np.isfinite(z).all():
+    """Evaluate a calibrated outcome law on a score using the law's saved standardisation."""
+    raw = np.asarray(new_signal, dtype=np.float64)
+    if raw.ndim != 1 or not raw.size or not np.isfinite(raw).all():
         raise CalibrationError("signal must be a finite non-empty one-dimensional array")
+    if law.signal_scale == 0.0:
+        z = np.zeros_like(raw)
+    else:
+        z = (raw - law.signal_center) / law.signal_scale
     if isinstance(law, BinaryOutcomeLaw):
-        raw_intercept = law.calibration["intercept"]
-        raw_beta = law.calibration["signal_coefficient"]
-        if not isinstance(raw_intercept, float) or not isinstance(raw_beta, float):
-            raise RuntimeError("binary calibration parameters are malformed")
+        intercept = _float_param(law.calibration, "intercept")
+        beta = _float_param(law.calibration, "signal_coefficient")
         if law.calibration.family == "bernoulli_logit":
-            probabilities = expit(raw_intercept + raw_beta * z)
+            probabilities = expit(intercept + beta * z)
         elif law.calibration.family == "bernoulli_log":
-            probabilities = np.exp(raw_intercept + raw_beta * z)
+            probabilities = np.exp(intercept + beta * z)
         else:
-            probabilities = raw_intercept + raw_beta * z
+            probabilities = intercept + beta * z
         if not np.isfinite(probabilities).all() or np.any(
             (probabilities < 0.0) | (probabilities > 1.0)
         ):
@@ -1277,12 +1308,29 @@ def _transport_outcome_law(law: OutcomeLaw, new_signal: NDArray[np.float64]) -> 
             law.spec, calibration, z, probabilities, law.signal_center, law.signal_scale
         )
     if isinstance(law, ContinuousOutcomeLaw):
-        raw_intercept = law.calibration["intercept"]
-        raw_beta = law.calibration["signal_coefficient"]
-        if not isinstance(raw_intercept, float) or not isinstance(raw_beta, float):
-            raise RuntimeError("continuous calibration parameters are malformed")
-        means = raw_intercept + raw_beta * z
-        calibration = CalibrationResult(law.calibration.family, law.calibration.parameters, ())
+        intercept = _float_param(law.calibration, "intercept")
+        beta = _float_param(law.calibration, "signal_coefficient")
+        params = law.calibration.parameter_dict
+        source_r2 = (
+            _float_param(law.calibration, "source_variance_explained")
+            if "source_variance_explained" in params
+            else _float_param(law.calibration, "variance_explained")
+        )
+        means = intercept + beta * z
+        signal_variance = float(np.var(means))
+        total_variance = signal_variance + law.residual_standard_deviation**2
+        period_r2 = 0.0 if total_variance == 0.0 else signal_variance / total_variance
+        calibration = CalibrationResult(
+            law.calibration.family,
+            (
+                ("intercept", intercept),
+                ("signal_coefficient", beta),
+                ("residual_standard_deviation", law.residual_standard_deviation),
+                ("variance_explained", period_r2),
+                ("source_variance_explained", source_r2),
+            ),
+            (),
+        )
         return ContinuousOutcomeLaw(
             law.spec,
             calibration,
@@ -1298,12 +1346,10 @@ def _transport_outcome_law(law: OutcomeLaw, new_signal: NDArray[np.float64]) -> 
             raise OutcomeSpecificationError(
                 "transporting CountOutcome across periods requires a scalar exposure"
             )
-        raw_intercept = law.calibration["intercept"]
-        raw_beta = law.calibration["signal_coefficient"]
-        if not isinstance(raw_intercept, float) or not isinstance(raw_beta, float):
-            raise RuntimeError("count calibration parameters are malformed")
+        intercept = _float_param(law.calibration, "intercept")
+        beta = _float_param(law.calibration, "signal_coefficient")
         exposure = np.full(z.size, float(scalar_exposure), dtype=np.float64)
-        means = exposure * np.exp(raw_intercept + raw_beta * z)
+        means = exposure * np.exp(intercept + beta * z)
         if not np.isfinite(means).all() or np.any(means <= 0.0):
             raise CalibrationError("transported count expected values must be finite and positive")
         calibration = CalibrationResult(law.calibration.family, law.calibration.parameters, ())
@@ -1319,10 +1365,10 @@ def _transport_outcome_law(law: OutcomeLaw, new_signal: NDArray[np.float64]) -> 
         )
     if isinstance(law, OrdinalOutcomeLaw):
         raw_thresholds = law.calibration["thresholds"]
-        raw_beta = law.calibration["signal_coefficient"]
-        if not isinstance(raw_thresholds, tuple) or not isinstance(raw_beta, float):
+        if not isinstance(raw_thresholds, tuple):
             raise RuntimeError("ordinal calibration parameters are malformed")
-        conditional_cdf = np.column_stack([expit(value - raw_beta * z) for value in raw_thresholds])
+        beta = _float_param(law.calibration, "signal_coefficient")
+        conditional_cdf = np.column_stack([expit(value - beta * z) for value in raw_thresholds])
         category_probabilities = np.diff(
             np.column_stack([np.zeros(z.size), conditional_cdf, np.ones(z.size)]), axis=1
         )
@@ -1337,12 +1383,12 @@ def _transport_outcome_law(law: OutcomeLaw, new_signal: NDArray[np.float64]) -> 
             law.signal_scale,
         )
     if isinstance(law, SurvivalOutcomeLaw):
-        raw_beta = law.calibration["signal_coefficient"]
         raw_hazards = law.calibration["baseline_cumulative_hazards"]
-        if not isinstance(raw_beta, float) or not isinstance(raw_hazards, tuple):
+        if not isinstance(raw_hazards, tuple):
             raise RuntimeError("survival calibration parameters are malformed")
+        beta = _float_param(law.calibration, "signal_coefficient")
         baseline_cumulative = np.asarray(raw_hazards, dtype=np.float64)
-        multiplier = _hazard_multiplier(raw_beta * z)
+        multiplier = _hazard_multiplier(beta * z)
         event_probabilities = -np.expm1(-multiplier[:, None] * baseline_cumulative[None, :])
         auc_probabilities = -np.expm1(
             -_hazard_at_horizon(law.spec, baseline_cumulative) * multiplier
@@ -1506,9 +1552,9 @@ def draw_outcome(
         return CountGeneratedOutcome(counts, exposure, law.calibration)
     if isinstance(law, OrdinalOutcomeLaw):
         raw_thresholds = law.calibration["thresholds"]
-        raw_beta = law.calibration["signal_coefficient"]
-        if not isinstance(raw_thresholds, tuple) or not isinstance(raw_beta, float):
+        if not isinstance(raw_thresholds, tuple):
             raise RuntimeError("ordinal calibration parameters are malformed")
+        raw_beta = _float_param(law.calibration, "signal_coefficient")
         z = law.signal if selected is None else law.signal[selected]
         conditional_cdf = np.column_stack([expit(value - raw_beta * z) for value in raw_thresholds])
         uniforms = rng.random(z.size)

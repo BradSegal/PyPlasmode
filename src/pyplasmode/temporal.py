@@ -29,6 +29,7 @@ from pyplasmode.outcomes import (
     OutcomeLaw,
     OutcomeSpec,
     OutcomeSpecificationError,
+    ParameterValue,
     SurvivalGeneratedOutcome,
     SurvivalOutcomeLaw,
     TimeToEventOutcome,
@@ -52,15 +53,26 @@ from pyplasmode.truth import (
 def _normalize_period_labels(
     periods: Sequence[str] | ArrayLike, expected_size: int
 ) -> tuple[str, ...]:
-    array = np.asarray(periods)
-    if array.ndim != 1 or array.shape[0] != expected_size:
-        raise ValueError("periods must contain one label per population row")
-    if array.dtype.kind not in {"U", "O"}:
-        raise ValueError("periods must contain non-empty string labels")
-    raw = tuple(array.tolist())
-    if any(not isinstance(item, str) or not item or item.strip() != item for item in raw):
+    if isinstance(periods, np.ndarray):
+        if periods.ndim != 1 or periods.shape[0] != expected_size:
+            raise ValueError("periods must contain one label per population row")
+        if periods.dtype.kind not in {"U", "O"}:
+            raise ValueError("periods must contain non-empty string labels")
+        items: Sequence[object] = periods.tolist()
+    elif isinstance(periods, (str, bytes)):
+        raise ValueError("periods must contain one string label per population row")
+    elif isinstance(periods, Sequence):
+        if len(periods) != expected_size:
+            raise ValueError("periods must contain one label per population row")
+        items = periods
+    else:
+        array = np.asarray(periods, dtype=object)
+        if array.ndim != 1 or array.shape[0] != expected_size:
+            raise ValueError("periods must contain one label per population row")
+        items = array.tolist()
+    if any(not isinstance(item, str) or not item or item.strip() != item for item in items):
         raise ValueError("periods must contain non-empty normalized strings")
-    return raw
+    return tuple(str(item) for item in items)
 
 
 def assign_periods(
@@ -312,7 +324,11 @@ class CalibratedTemporalPopulation:
 
     @property
     def auc_horizon_probabilities(self) -> NDArray[np.float64]:
-        """Return each patient's uncensored event probability at their period's AUC horizon."""
+        """Return each patient's uncensored event probability at their period's AUC horizon.
+
+        When periods use different `auc_horizon` values, entries correspond to different event
+        horizons and should be evaluated within period rather than pooled directly.
+        """
         if not all(isinstance(item.outcome_law, SurvivalOutcomeLaw) for item in self.periods):
             raise TypeError(
                 "auc_horizon_probabilities are only defined for survival temporal outcome laws"
@@ -349,7 +365,7 @@ class TemporalPlasmode:
         periods: Period label for each drawn row.
         outcome: Simulated outcomes in draw order across all drawn periods.
         signal: Read-only generating score for each drawn row in its period.
-        period_calibrations: Ordered `(period, CalibrationResult)` pairs from the underlying law.
+        calibrations: Ordered `(period, CalibrationResult)` pairs from the underlying law.
         source_indices: Read-only zero-based indices into the calibrated population.
         seed: Non-negative seed used to draw this study.
         sampling_method: Whether rows were drawn with or without replacement.
@@ -360,7 +376,7 @@ class TemporalPlasmode:
     periods: tuple[str, ...]
     outcome: GeneratedOutcome
     signal: NDArray[np.float64]
-    period_calibrations: tuple[tuple[str, CalibrationResult], ...]
+    calibrations: tuple[tuple[str, CalibrationResult], ...]
     source_indices: NDArray[np.int64]
     seed: int
     sampling_method: SamplingMethod
@@ -369,13 +385,9 @@ class TemporalPlasmode:
         object.__setattr__(self, "signal", _readonly(self.signal))
 
     @property
-    def period_calibration_dict(self) -> dict[str, CalibrationResult]:
+    def period_calibrations(self) -> dict[str, CalibrationResult]:
         """Return a fresh dictionary mapping each period name to its calibration result."""
-        return dict(self.period_calibrations)
-
-    def calibration_for(self, period: str) -> CalibrationResult:
-        """Look up the fixed calibration result for one period."""
-        return self.period_calibration_dict[period]
+        return dict(self.calibrations)
 
 
 def _validate_period_outcomes(specs: tuple[PeriodSpec, ...]) -> None:
@@ -609,21 +621,41 @@ def _draw_combined_temporal_outcome(
         event = np.empty(size, dtype=np.bool_)
         latent_event_time = np.empty(size, dtype=np.float64)
         censoring_time = np.empty(size, dtype=np.float64)
+        present_horizons: set[float] = set()
         for item in calibrated.periods:
             positions = np.flatnonzero(drawn_periods == item.period)
             if not positions.size:
                 continue
+            assert isinstance(item.outcome_law, SurvivalOutcomeLaw)
+            present_horizons.add(item.outcome_law.spec.auc_horizon.days)
             drawn = draw_outcome(item.outcome_law, rng, indices=local_index[selected[positions]])
             assert isinstance(drawn, SurvivalGeneratedOutcome)
             observed_time[positions] = drawn.time
             event[positions] = drawn.event
             latent_event_time[positions] = drawn.latent_event_time
             censoring_time[positions] = drawn.censoring_time
+        survival_params: tuple[tuple[str, ParameterValue], ...]
+        if len(present_horizons) == 1:
+            horizon_days = next(iter(present_horizons))
+            survival_params = (
+                ("period_count", float(len(calibrated.periods))),
+                ("auc_horizon_days", horizon_days),
+            )
+            pooled_auc = _oracle_auc(calibrated.auc_horizon_probabilities[selected])
+        else:
+            survival_params = (
+                ("period_count", float(len(calibrated.periods))),
+                (
+                    "pooled_oracle_auc_reason",
+                    "selected periods use different auc_horizon values",
+                ),
+            )
+            pooled_auc = None
         calibration = CalibrationResult(
             _combined_temporal_family(laws, "survival"),
-            period_count_param,
+            survival_params,
             (),
-            _oracle_auc(calibrated.auc_horizon_probabilities[selected]),
+            pooled_auc,
             None,
         )
         return SurvivalGeneratedOutcome(
@@ -641,13 +673,14 @@ def draw_temporal_plasmode(
     seed: int,
     sampling_method: SamplingMethod = "with_replacement",
     indices: ArrayLike | None = None,
-    weights: ArrayLike | None = None,
 ) -> TemporalPlasmode:
     """Draw one multi-period study from a fixed `CalibratedTemporalPopulation`.
 
     Specify exactly one of `sample_size` (sample across all periods), `sample_sizes` (a mapping
     from period name to positive row count), or explicit `indices` into `calibrated.population`.
-    Every patient's outcome is drawn from their period's frozen law without recalibrating.
+    Every patient's outcome is drawn from their period's frozen law without recalibrating. For
+    changing patient mix on a single static table under one fixed conditional law, use
+    `calibrate_population` with `draw_plasmode(..., weights=...)`.
 
     Args:
         calibrated: Fixed temporal population law from `calibrate_temporal_population`.
@@ -657,14 +690,13 @@ def draw_temporal_plasmode(
         sampling_method: Whether repeats are allowed when sampling with `sample_size` or
             `sample_sizes`.
         indices: Explicit zero-based indices into `calibrated.population`.
-        weights: Optional finite non-negative sampling weights, one per population row.
 
     Returns:
         A `TemporalPlasmode` with drawn features, period labels, outcomes and per-period
         calibrations.
 
     Raises:
-        ValueError: Invalid seed, row selection, unknown period name, or invalid weights.
+        ValueError: Invalid seed, row selection or unknown period name.
     """
     integer(seed, "seed")
     modes = sum(option is not None for option in (sample_size, sample_sizes, indices))
@@ -676,11 +708,6 @@ def draw_temporal_plasmode(
     if sample_sizes is not None:
         if not sample_sizes:
             raise ValueError("sample_sizes must contain at least one period")
-        weight_array: NDArray[np.float64] | None = None
-        if weights is not None:
-            weight_array = np.asarray(weights, dtype=np.float64)
-            if weight_array.ndim != 1 or weight_array.shape[0] != calibrated.sample_count:
-                raise ValueError("sampling weights must contain one value per population row")
         drawn_indices: list[NDArray[np.int64]] = []
         known_periods = set(calibrated.period_names)
         for name, count in sample_sizes.items():
@@ -692,13 +719,11 @@ def draw_temporal_plasmode(
                 calibrated.population.X[period_item.row_indices],
                 calibrated.feature_ids,
             )
-            period_weights = None if weight_array is None else weight_array[period_item.row_indices]
             sampled = sample_population(
                 period_pop,
                 count,
                 row_rng,
                 method=sampling_method,
-                weights=period_weights,
             )
             drawn_indices.append(period_item.row_indices[sampled.source_indices])
         selected = np.concatenate(drawn_indices).astype(np.int64)
@@ -712,7 +737,7 @@ def draw_temporal_plasmode(
             sample_size=sample_size,
             indices=indices,
             sampling_method=sampling_method,
-            weights=weights,
+            weights=None,
             rng=row_rng,
         )
         selected = sampled.source_indices
@@ -728,7 +753,7 @@ def draw_temporal_plasmode(
         periods=row_periods,
         outcome=outcome,
         signal=calibrated.signal[selected],
-        period_calibrations=tuple((item.period, item.calibration) for item in calibrated.periods),
+        calibrations=tuple((item.period, item.calibration) for item in calibrated.periods),
         source_indices=selected,
         seed=seed,
         sampling_method=used_method,

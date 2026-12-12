@@ -25,8 +25,11 @@ period in chronological order:
   Identical feature vectors keep identical conditional risk across periods, while the period's
   marginal rate moves purely with the patient mix.
 
-To construct a changing patient mix from a single static feature matrix, draw each period's rows
-with `sample_population(..., weights=...)` or pass `weights=` to `draw_temporal_plasmode`.
+When you have one static feature table and only the patient mix changes over time under a fixed
+conditional law, calibrate once with `calibrate_population` and call `draw_plasmode(..., weights=...)`
+for each period's case-mix weights ([Fixed laws for repeated
+studies](methods.md#fixed-laws-for-repeated-studies)). Use `calibrate_temporal_population` when
+patients already carry period labels.
 
 ```python
 import numpy as np
@@ -99,3 +102,9 @@ calibrates the rate to 22%. Every patient's true event probability in their peri
 - **One outcome family across periods.** All periods must use the same outcome class (for example,
   all `BinaryOutcome`), ordinal periods must share identical `categories`, and transporting a
   `CountOutcome` requires a scalar `exposure`.
+- **Pooled survival AUC requires a common horizon.** When drawn rows come from survival periods
+  with different `auc_horizon` values, `study.outcome.calibration.oracle_auc` is `None` (with
+  `pooled_oracle_auc_reason` explaining why) rather than pooling probabilities of different event
+  horizons.
+- **Transported Gaussian variance explained.** A transported continuous period reports its own
+  period `variance_explained` alongside `source_variance_explained` from the originating period.

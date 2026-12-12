@@ -6,6 +6,27 @@ import numpy as np
 import pytest
 
 import pyplasmode as ppm
+from pyplasmode.generate import CalibratedPopulation
+from pyplasmode.outcomes import (
+    BinaryOutcomeLaw,
+    ContinuousOutcomeLaw,
+    CountOutcomeLaw,
+    OrdinalOutcomeLaw,
+    OutcomeLaw,
+    SurvivalOutcomeLaw,
+)
+from pyplasmode.temporal import CalibratedPeriod, CalibratedTemporalPopulation, TemporalPlasmode
+from pyplasmode.treatment import (
+    BinaryPotentialOutcomes,
+    BinaryPotentialOutcomesLaw,
+    CalibratedTreatmentPopulation,
+    ContinuousPotentialOutcomes,
+    ContinuousPotentialOutcomesLaw,
+    GeneratedPotentialOutcomes,
+    PotentialOutcomeCoupling,
+    PotentialOutcomesLaw,
+    TreatmentPlasmode,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -67,7 +88,7 @@ def test_fixed_population_law_holds_truth_and_calibration_across_draws() -> None
         outcome=ppm.BinaryOutcome(probability=0.18, target_auc=0.78),
         seed=9,
     )
-    assert isinstance(law.outcome_law, ppm.BinaryOutcomeLaw)
+    assert isinstance(law.outcome_law, BinaryOutcomeLaw)
     assert law.sample_count == population.sample_count
     assert law.feature_ids == population.feature_ids
     assert not law.outcome_law.probabilities.flags.writeable
@@ -98,7 +119,7 @@ def test_draw_plasmode_supports_explicit_indices_and_single_row_continuous() -> 
         outcome=ppm.ContinuousOutcome(mean=10.0, standard_deviation=2.0, effect=1.0),
         seed=3,
     )
-    assert isinstance(law.outcome_law, ppm.ContinuousOutcomeLaw)
+    assert isinstance(law.outcome_law, ContinuousOutcomeLaw)
     single = ppm.draw_plasmode(law, indices=[7], seed=4)
     assert single.X.shape == (1, 4)
     assert single.sampling_method == "without_replacement"
@@ -118,7 +139,7 @@ def test_fixed_law_null_control_produces_constant_truth_across_families() -> Non
         outcome=ppm.BinaryOutcome(0.25, odds_ratio=1.0),
         seed=0,
     )
-    assert isinstance(binary.outcome_law, ppm.BinaryOutcomeLaw)
+    assert isinstance(binary.outcome_law, BinaryOutcomeLaw)
     np.testing.assert_allclose(binary.outcome_law.probabilities, 0.25)
     assert binary.calibration.oracle_auc == pytest.approx(0.5)
 
@@ -128,7 +149,7 @@ def test_fixed_law_null_control_produces_constant_truth_across_families() -> Non
         outcome=ppm.ContinuousOutcome(5.0, 2.0, variance_explained=0.0),
         seed=0,
     )
-    assert isinstance(continuous.outcome_law, ppm.ContinuousOutcomeLaw)
+    assert isinstance(continuous.outcome_law, ContinuousOutcomeLaw)
     np.testing.assert_allclose(continuous.outcome_law.means, 5.0)
     assert continuous.outcome_law.residual_standard_deviation == pytest.approx(2.0)
 
@@ -189,3 +210,74 @@ def test_draw_plasmode_and_draw_outcome_reject_invalid_selection_contracts() -> 
         ppm.draw_plasmode(law, indices=[20], seed=1)
     with pytest.raises(ValueError, match="smaller than"):
         ppm.draw_outcome(law.outcome_law, np.random.default_rng(1), indices=[20])
+
+
+def test_continuous_calibration_handles_nearly_equal_scores_and_rejects_unmet_moments() -> None:
+    nearly_equal = np.array([1.0, np.nextafter(1.0, 2.0)])
+    law = ppm.calibrate_outcome(ppm.ContinuousOutcome(10.0, 5.0, effect=3.0), nearly_equal)
+    np.testing.assert_allclose(law.signal, np.array([-1.0, 1.0]), atol=1e-12)
+    np.testing.assert_allclose(law.means, np.array([7.0, 13.0]), atol=1e-12)
+    assert float(np.mean(law.means)) == pytest.approx(10.0, abs=1e-12)
+    assert float(np.var(law.means) + law.residual_standard_deviation**2) == pytest.approx(
+        25.0, abs=1e-12
+    )
+
+    # When extreme mean swamps signal precision, calibration refuses unmet moments explicitly.
+    with pytest.raises(ppm.CalibrationError, match="standard_deviation"):
+        ppm.calibrate_outcome(
+            ppm.ContinuousOutcome(1e17, 1.0, effect=0.5),
+            np.array([-1.0, 1.0]),
+        )
+
+
+def test_root_exports_only_user_typed_names_while_return_types_stay_in_modules() -> None:
+    module_only = (
+        "BinaryOutcomeLaw",
+        "ContinuousOutcomeLaw",
+        "CountOutcomeLaw",
+        "OrdinalOutcomeLaw",
+        "SurvivalOutcomeLaw",
+        "OutcomeLaw",
+        "CalibratedPopulation",
+        "CalibratedPeriod",
+        "CalibratedTemporalPopulation",
+        "TemporalPlasmode",
+        "PotentialOutcomeCoupling",
+        "BinaryPotentialOutcomesLaw",
+        "ContinuousPotentialOutcomesLaw",
+        "PotentialOutcomesLaw",
+        "BinaryPotentialOutcomes",
+        "ContinuousPotentialOutcomes",
+        "GeneratedPotentialOutcomes",
+        "CalibratedTreatmentPopulation",
+        "TreatmentPlasmode",
+    )
+    for name in module_only:
+        assert name not in ppm.__all__
+        assert not hasattr(ppm, name)
+
+    # Every return type and alias remains importable from its defining module.
+    assert all(
+        item is not None
+        for item in (
+            BinaryOutcomeLaw,
+            ContinuousOutcomeLaw,
+            CountOutcomeLaw,
+            OrdinalOutcomeLaw,
+            SurvivalOutcomeLaw,
+            OutcomeLaw,
+            CalibratedPopulation,
+            CalibratedPeriod,
+            CalibratedTemporalPopulation,
+            TemporalPlasmode,
+            PotentialOutcomeCoupling,
+            BinaryPotentialOutcomesLaw,
+            ContinuousPotentialOutcomesLaw,
+            PotentialOutcomesLaw,
+            BinaryPotentialOutcomes,
+            ContinuousPotentialOutcomes,
+            GeneratedPotentialOutcomes,
+            CalibratedTreatmentPopulation,
+            TreatmentPlasmode,
+        )
+    )
