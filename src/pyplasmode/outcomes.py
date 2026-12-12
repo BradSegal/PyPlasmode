@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import pairwise
-from typing import Literal
+from typing import Literal, overload
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 from scipy.optimize import brentq
 from scipy.special import expit
+
+from pyplasmode._validation import indices as integer_indices
 
 type ParameterValue = float | str | tuple[float, ...]
 
@@ -486,25 +488,216 @@ type GeneratedOutcome = (
 )
 
 
-def _signal(values: NDArray[np.float64]) -> NDArray[np.float64]:
+@dataclass(frozen=True, slots=True)
+class BinaryOutcomeLaw:
+    """Calibrated binary outcome law holding each row's fixed event probability.
+
+    Attributes:
+        spec: Source binary outcome specification.
+        calibration: Solved model parameters and expected oracle AUC.
+        signal: Read-only standardised generating score on the calibration rows.
+        probabilities: Read-only per-row event probabilities in `[0, 1]`.
+        signal_center: Mean of the raw signal used for standardisation.
+        signal_scale: Population standard deviation of the raw signal, or zero if constant.
+    """
+
+    spec: BinaryOutcome
+    calibration: CalibrationResult
+    signal: NDArray[np.float64]
+    probabilities: NDArray[np.float64]
+    signal_center: float = 0.0
+    signal_scale: float = 1.0
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "signal", _readonly(self.signal))
+        object.__setattr__(self, "probabilities", _readonly(self.probabilities))
+
+    @property
+    def sample_count(self) -> int:
+        """Return the number of calibrated rows."""
+        return int(self.signal.size)
+
+
+@dataclass(frozen=True, slots=True)
+class ContinuousOutcomeLaw:
+    """Calibrated Gaussian outcome law holding each row's fixed conditional mean.
+
+    Attributes:
+        spec: Source continuous outcome specification.
+        calibration: Solved model parameters.
+        signal: Read-only standardised generating score on the calibration rows.
+        means: Read-only per-row conditional means in outcome units.
+        residual_standard_deviation: Conditional Gaussian noise standard deviation.
+        signal_center: Mean of the raw signal used for standardisation.
+        signal_scale: Population standard deviation of the raw signal, or zero if constant.
+    """
+
+    spec: ContinuousOutcome
+    calibration: CalibrationResult
+    signal: NDArray[np.float64]
+    means: NDArray[np.float64]
+    residual_standard_deviation: float
+    signal_center: float = 0.0
+    signal_scale: float = 1.0
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "signal", _readonly(self.signal))
+        object.__setattr__(self, "means", _readonly(self.means))
+
+    @property
+    def sample_count(self) -> int:
+        """Return the number of calibrated rows."""
+        return int(self.signal.size)
+
+
+@dataclass(frozen=True, slots=True)
+class CountOutcomeLaw:
+    """Calibrated count outcome law holding each row's fixed expected count.
+
+    Attributes:
+        spec: Source count outcome specification.
+        calibration: Solved model parameters.
+        signal: Read-only standardised generating score on the calibration rows.
+        expected_counts: Read-only per-row expected counts.
+        exposure: Read-only per-row exposure amounts.
+        variance_to_mean: Conditional variance-to-mean ratio (1 for Poisson, >1 for NB1).
+        signal_center: Mean of the raw signal used for standardisation.
+        signal_scale: Population standard deviation of the raw signal, or zero if constant.
+    """
+
+    spec: CountOutcome
+    calibration: CalibrationResult
+    signal: NDArray[np.float64]
+    expected_counts: NDArray[np.float64]
+    exposure: NDArray[np.float64]
+    variance_to_mean: float
+    signal_center: float = 0.0
+    signal_scale: float = 1.0
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "signal", _readonly(self.signal))
+        object.__setattr__(self, "expected_counts", _readonly(self.expected_counts))
+        object.__setattr__(self, "exposure", _readonly(self.exposure))
+
+    @property
+    def sample_count(self) -> int:
+        """Return the number of calibrated rows."""
+        return int(self.signal.size)
+
+
+@dataclass(frozen=True, slots=True)
+class OrdinalOutcomeLaw:
+    """Calibrated proportional-odds law holding each row's category probabilities.
+
+    Attributes:
+        spec: Source ordinal outcome specification.
+        calibration: Solved thresholds and proportional-odds parameters.
+        signal: Read-only standardised generating score on the calibration rows.
+        category_probabilities: Read-only matrix of shape `(n, k)` with per-row category
+            probabilities summing to one.
+        categories: Labels in lowest-to-highest order.
+        signal_center: Mean of the raw signal used for standardisation.
+        signal_scale: Population standard deviation of the raw signal, or zero if constant.
+    """
+
+    spec: OrdinalOutcome
+    calibration: CalibrationResult
+    signal: NDArray[np.float64]
+    category_probabilities: NDArray[np.float64]
+    categories: tuple[str, ...]
+    signal_center: float = 0.0
+    signal_scale: float = 1.0
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "signal", _readonly(self.signal))
+        object.__setattr__(self, "category_probabilities", _readonly(self.category_probabilities))
+
+    @property
+    def sample_count(self) -> int:
+        """Return the number of calibrated rows."""
+        return int(self.signal.size)
+
+
+@dataclass(frozen=True, slots=True)
+class SurvivalOutcomeLaw:
+    """Calibrated proportional-hazards law holding each row's fixed event probabilities.
+
+    Attributes:
+        spec: Source time-to-event outcome specification.
+        calibration: Solved hazard parameters and expected oracle AUC at `auc_horizon`.
+        signal: Read-only standardised generating score on the calibration rows.
+        horizons: Risk-point durations in ascending order.
+        event_probabilities: Read-only matrix of shape `(n, m)` with per-row cumulative event
+            probabilities before censoring at each risk point.
+        auc_horizon_probabilities: Read-only per-row uncensored event probabilities at
+            `spec.auc_horizon`.
+        hazard_multipliers: Read-only per-row positive hazard multipliers `exp(beta * z)`.
+        signal_center: Mean of the raw signal used for standardisation.
+        signal_scale: Population standard deviation of the raw signal, or zero if constant.
+    """
+
+    spec: TimeToEventOutcome
+    calibration: CalibrationResult
+    signal: NDArray[np.float64]
+    horizons: tuple[Duration, ...]
+    event_probabilities: NDArray[np.float64]
+    auc_horizon_probabilities: NDArray[np.float64]
+    hazard_multipliers: NDArray[np.float64]
+    signal_center: float = 0.0
+    signal_scale: float = 1.0
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "signal", _readonly(self.signal))
+        object.__setattr__(self, "event_probabilities", _readonly(self.event_probabilities))
+        object.__setattr__(
+            self, "auc_horizon_probabilities", _readonly(self.auc_horizon_probabilities)
+        )
+        object.__setattr__(self, "hazard_multipliers", _readonly(self.hazard_multipliers))
+
+    @property
+    def sample_count(self) -> int:
+        """Return the number of calibrated rows."""
+        return int(self.signal.size)
+
+
+type OutcomeLaw = (
+    BinaryOutcomeLaw
+    | ContinuousOutcomeLaw
+    | CountOutcomeLaw
+    | OrdinalOutcomeLaw
+    | SurvivalOutcomeLaw
+)
+
+
+def _signal_stats(values: NDArray[np.float64]) -> tuple[NDArray[np.float64], float, float]:
     signal = np.asarray(values, dtype=np.float64)
     if signal.ndim != 1 or not signal.size or not np.isfinite(signal).all():
         raise CalibrationError("signal must be a finite non-empty one-dimensional array")
+    center = float(np.mean(signal))
     spread = float(np.std(signal))
     if spread == 0.0:
-        return np.zeros_like(signal)
-    return (signal - np.mean(signal)) / spread
+        return np.zeros_like(signal), center, 0.0
+    return (signal - center) / spread, center, spread
+
+
+def _signal(values: NDArray[np.float64]) -> NDArray[np.float64]:
+    z, _, _ = _signal_stats(values)
+    return z
 
 
 def _probability_tolerance(target: float, size: int) -> float:
     return float(max(6.0 * np.sqrt(target * (1.0 - target) / size), 6.0 / size))
 
 
+def _check_expected(name: str, target: float, expected: float) -> None:
+    if not np.isclose(expected, target, rtol=1e-8, atol=1e-10):
+        raise CalibrationError(f"{name} expectation {expected:g} does not match target {target:g}")
+
+
 def _check(
     name: str, target: float, expected: float, realized: float, tolerance: float
 ) -> CalibrationCheck:
-    if not np.isclose(expected, target, rtol=1e-8, atol=1e-10):
-        raise CalibrationError(f"{name} expectation {expected:g} does not match target {target:g}")
+    _check_expected(name, target, expected)
     within = abs(realized - target) <= tolerance
     if not within:
         raise RealizationError(
@@ -605,9 +798,9 @@ def _auc_coefficient(
     return float(brentq(objective, 0.0, limit, xtol=1e-12, rtol=1e-12))
 
 
-def _generate_binary(
-    spec: BinaryOutcome, z: NDArray[np.float64], rng: np.random.Generator
-) -> BinaryGeneratedOutcome:
+def _calibrate_binary(
+    spec: BinaryOutcome, z: NDArray[np.float64], center: float, scale: float
+) -> BinaryOutcomeLaw:
     if spec.odds_ratio is not None or spec.target_auc is not None:
         beta = (
             _auc_coefficient(z, spec.target_auc, spec.probability, survival=False)
@@ -637,8 +830,23 @@ def _generate_binary(
         effect_value = spec.risk_difference
     if np.any((probabilities < 0.0) | (probabilities > 1.0)):
         raise CalibrationError("binary conditional probabilities leave [0, 1]")
-    values = rng.binomial(1, probabilities).astype(np.int8)
-    expected = float(np.mean(probabilities))
+    _check_expected("probability", spec.probability, float(np.mean(probabilities)))
+    calibration = CalibrationResult(
+        family,
+        (("intercept", intercept), ("signal_coefficient", beta), (effect_name, effect_value)),
+        (),
+        _oracle_auc(probabilities),
+        spec.target_auc,
+    )
+    return BinaryOutcomeLaw(spec, calibration, z, probabilities, center, scale)
+
+
+def _generate_binary(
+    spec: BinaryOutcome, z: NDArray[np.float64], rng: np.random.Generator
+) -> BinaryGeneratedOutcome:
+    law = _calibrate_binary(spec, z, 0.0, 1.0 if np.ptp(z) > 0.0 else 0.0)
+    values = rng.binomial(1, law.probabilities).astype(np.int8)
+    expected = float(np.mean(law.probabilities))
     realized = float(np.mean(values))
     check = _check(
         "probability",
@@ -647,19 +855,12 @@ def _generate_binary(
         realized,
         _probability_tolerance(spec.probability, values.size),
     )
-    calibration = CalibrationResult(
-        family,
-        (("intercept", intercept), ("signal_coefficient", beta), (effect_name, effect_value)),
-        (check,),
-        _oracle_auc(probabilities),
-        spec.target_auc,
-    )
-    return BinaryGeneratedOutcome(values, calibration)
+    return BinaryGeneratedOutcome(values, replace(law.calibration, checks=(check,)))
 
 
-def _generate_continuous(
-    spec: ContinuousOutcome, z: NDArray[np.float64], rng: np.random.Generator
-) -> ContinuousGeneratedOutcome:
+def _calibrate_continuous(
+    spec: ContinuousOutcome, z: NDArray[np.float64], center: float, scale: float
+) -> ContinuousOutcomeLaw:
     if np.ptp(z) == 0.0 and (
         spec.effect not in (None, 0.0) or spec.variance_explained not in (None, 0.0)
     ):
@@ -678,7 +879,25 @@ def _generate_continuous(
         target_r2 = float(spec.variance_explained)
         effect = float(spec.standard_deviation * np.sqrt(target_r2))
         residual_sd = float(spec.standard_deviation * np.sqrt(1.0 - target_r2))
-    values = spec.mean + effect * z + rng.normal(0.0, residual_sd, size=z.size)
+    means = spec.mean + effect * z
+    calibration = CalibrationResult(
+        "gaussian",
+        (
+            ("intercept", spec.mean),
+            ("signal_coefficient", effect),
+            ("residual_standard_deviation", residual_sd),
+            ("variance_explained", target_r2),
+        ),
+        (),
+    )
+    return ContinuousOutcomeLaw(spec, calibration, z, means, residual_sd, center, scale)
+
+
+def _generate_continuous(
+    spec: ContinuousOutcome, z: NDArray[np.float64], rng: np.random.Generator
+) -> ContinuousGeneratedOutcome:
+    law = _calibrate_continuous(spec, z, 0.0, 1.0 if np.ptp(z) > 0.0 else 0.0)
+    values = law.means + rng.normal(0.0, law.residual_standard_deviation, size=z.size)
     mean_tolerance = 6.0 * spec.standard_deviation / np.sqrt(z.size)
     sd_tolerance = 6.0 * spec.standard_deviation / np.sqrt(2.0 * (z.size - 1))
     checks = (
@@ -691,17 +910,9 @@ def _generate_continuous(
             sd_tolerance,
         ),
     )
-    calibration = CalibrationResult(
-        "gaussian",
-        (
-            ("intercept", spec.mean),
-            ("signal_coefficient", effect),
-            ("residual_standard_deviation", residual_sd),
-            ("variance_explained", target_r2),
-        ),
-        checks,
+    return ContinuousGeneratedOutcome(
+        np.asarray(values, dtype=np.float64), replace(law.calibration, checks=checks)
     )
-    return ContinuousGeneratedOutcome(np.asarray(values, dtype=np.float64), calibration)
 
 
 def _exposure(spec: CountOutcome, size: int) -> NDArray[np.float64]:
@@ -713,30 +924,22 @@ def _exposure(spec: CountOutcome, size: int) -> NDArray[np.float64]:
     return values
 
 
-def _generate_count(
-    spec: CountOutcome, z: NDArray[np.float64], rng: np.random.Generator
-) -> CountGeneratedOutcome:
+def _calibrate_count(
+    spec: CountOutcome, z: NDArray[np.float64], center: float, scale: float
+) -> CountOutcomeLaw:
     exposure = _exposure(spec, z.size)
     beta = float(np.log(spec.rate_ratio))
     multiplier = np.exp(beta * z)
     intercept = float(np.log(spec.rate * np.sum(exposure) / np.sum(exposure * multiplier)))
     means = exposure * np.exp(intercept + beta * z)
     if spec.variance_to_mean == 1.0:
-        values = rng.poisson(means).astype(np.int64)
         dispersion = 0.0
-        variance = means
         family = "poisson_log"
     else:
         dispersion = float(spec.variance_to_mean - 1.0)
-        shape = means / dispersion
-        latent_means = rng.gamma(shape=shape, scale=dispersion)
-        values = rng.poisson(latent_means).astype(np.int64)
-        variance = spec.variance_to_mean * means
         family = "negative_binomial_nb1_log"
     expected_rate = float(np.sum(means) / np.sum(exposure))
-    realized_rate = float(np.sum(values) / np.sum(exposure))
-    tolerance = float(6.0 * np.sqrt(np.sum(variance)) / np.sum(exposure))
-    check = _check("rate", spec.rate, expected_rate, realized_rate, tolerance)
+    _check_expected("rate", spec.rate, expected_rate)
     calibration = CalibrationResult(
         family,
         (
@@ -746,20 +949,83 @@ def _generate_count(
             ("negative_binomial_dispersion", dispersion),
             ("conditional_variance_to_mean", spec.variance_to_mean),
         ),
-        (check,),
+        (),
     )
-    return CountGeneratedOutcome(values, exposure, calibration)
+    return CountOutcomeLaw(
+        spec, calibration, z, means, exposure, spec.variance_to_mean, center, scale
+    )
 
 
-def _generate_ordinal(
-    spec: OrdinalOutcome, z: NDArray[np.float64], rng: np.random.Generator
-) -> OrdinalGeneratedOutcome:
+def _draw_count_values(
+    means: NDArray[np.float64], variance_to_mean: float, rng: np.random.Generator
+) -> NDArray[np.int64]:
+    if variance_to_mean == 1.0:
+        return rng.poisson(means).astype(np.int64)
+    dispersion = float(variance_to_mean - 1.0)
+    shape = means / dispersion
+    latent_means = rng.gamma(shape=shape, scale=dispersion)
+    return rng.poisson(latent_means).astype(np.int64)
+
+
+def _generate_count(
+    spec: CountOutcome, z: NDArray[np.float64], rng: np.random.Generator
+) -> CountGeneratedOutcome:
+    law = _calibrate_count(spec, z, 0.0, 1.0 if np.ptp(z) > 0.0 else 0.0)
+    values = _draw_count_values(law.expected_counts, law.variance_to_mean, rng)
+    variance = (
+        law.expected_counts
+        if spec.variance_to_mean == 1.0
+        else spec.variance_to_mean * law.expected_counts
+    )
+    expected_rate = float(np.sum(law.expected_counts) / np.sum(law.exposure))
+    realized_rate = float(np.sum(values) / np.sum(law.exposure))
+    tolerance = float(6.0 * np.sqrt(np.sum(variance)) / np.sum(law.exposure))
+    check = _check("rate", spec.rate, expected_rate, realized_rate, tolerance)
+    return CountGeneratedOutcome(values, law.exposure, replace(law.calibration, checks=(check,)))
+
+
+def _calibrate_ordinal(
+    spec: OrdinalOutcome, z: NDArray[np.float64], center: float, scale: float
+) -> OrdinalOutcomeLaw:
     beta = float(np.log(spec.common_odds_ratio))
     cumulative_targets = np.cumsum(spec.probabilities)[:-1]
     thresholds = tuple(_logit_intercept(-beta * z, float(target)) for target in cumulative_targets)
     if any(right <= left for left, right in pairwise(thresholds)):
         raise CalibrationError("calibrated ordinal thresholds are not strictly ordered")
     conditional_cdf = np.column_stack([expit(value - beta * z) for value in thresholds])
+    expected_probabilities = np.diff(
+        np.concatenate(([0.0], np.mean(conditional_cdf, axis=0), [1.0]))
+    )
+    for category, target, expected in zip(
+        spec.categories, spec.probabilities, expected_probabilities, strict=True
+    ):
+        _check_expected(f"category_probability:{category}", target, float(expected))
+    category_probabilities = np.diff(
+        np.column_stack([np.zeros(z.size), conditional_cdf, np.ones(z.size)]), axis=1
+    )
+    calibration = CalibrationResult(
+        "proportional_odds_logit",
+        (
+            ("thresholds", thresholds),
+            ("signal_coefficient", beta),
+            ("common_odds_ratio", spec.common_odds_ratio),
+        ),
+        (),
+    )
+    return OrdinalOutcomeLaw(
+        spec, calibration, z, category_probabilities, spec.categories, center, scale
+    )
+
+
+def _generate_ordinal(
+    spec: OrdinalOutcome, z: NDArray[np.float64], rng: np.random.Generator
+) -> OrdinalGeneratedOutcome:
+    law = _calibrate_ordinal(spec, z, 0.0, 1.0 if np.ptp(z) > 0.0 else 0.0)
+    raw_thresholds = law.calibration["thresholds"]
+    raw_beta = law.calibration["signal_coefficient"]
+    if not isinstance(raw_thresholds, tuple) or not isinstance(raw_beta, float):
+        raise RuntimeError("ordinal calibration parameters are malformed")
+    conditional_cdf = np.column_stack([expit(value - raw_beta * z) for value in raw_thresholds])
     uniforms = rng.random(z.size)
     codes = np.sum(uniforms[:, None] > conditional_cdf, axis=1).astype(np.int64)
     expected_probabilities = np.diff(
@@ -782,16 +1048,7 @@ def _generate_ordinal(
             strict=True,
         )
     )
-    calibration = CalibrationResult(
-        "proportional_odds_logit",
-        (
-            ("thresholds", thresholds),
-            ("signal_coefficient", beta),
-            ("common_odds_ratio", spec.common_odds_ratio),
-        ),
-        checks,
-    )
-    return OrdinalGeneratedOutcome(codes, spec.categories, calibration)
+    return OrdinalGeneratedOutcome(codes, spec.categories, replace(law.calibration, checks=checks))
 
 
 def _cumulative_hazards(
@@ -860,9 +1117,9 @@ def _hazard_at_horizon(spec: TimeToEventOutcome, cumulative: NDArray[np.float64]
     return float(np.interp(spec.auc_horizon.days, horizons, np.r_[0.0, cumulative]))
 
 
-def _generate_survival(
-    spec: TimeToEventOutcome, z: NDArray[np.float64], rng: np.random.Generator
-) -> SurvivalGeneratedOutcome:
+def _calibrate_survival(
+    spec: TimeToEventOutcome, z: NDArray[np.float64], center: float, scale: float
+) -> SurvivalOutcomeLaw:
     beta = (
         _auc_coefficient(z, spec.target_auc, 0.0, survival=True, survival_spec=spec)
         if spec.target_auc is not None
@@ -876,18 +1133,79 @@ def _generate_survival(
         [-np.log1p(-point.probability) for point in spec.censoring_risks], dtype=np.float64
     )
     censoring_intervals = _interval_hazards(horizons, censoring_cumulative)
+    for index, point in enumerate(spec.event_risks):
+        expected = float(1.0 - np.mean(np.exp(-baseline_cumulative[index] * multiplier)))
+        _check_expected(f"latent_event_risk:{point.horizon.label}", point.probability, expected)
+    event_probabilities = -np.expm1(-multiplier[:, None] * baseline_cumulative[None, :])
+    auc_probabilities = -np.expm1(-_hazard_at_horizon(spec, baseline_cumulative) * multiplier)
+    calibration = CalibrationResult(
+        "piecewise_exponential_proportional_hazards",
+        (
+            ("signal_coefficient", beta),
+            ("hazard_ratio", float(np.exp(beta))),
+            ("auc_horizon_days", spec.auc_horizon.days),
+            ("baseline_cumulative_hazards", tuple(float(value) for value in baseline_cumulative)),
+            ("baseline_interval_hazards", tuple(float(value) for value in baseline_intervals)),
+            ("censoring_interval_hazards", tuple(float(value) for value in censoring_intervals)),
+        ),
+        (),
+        _oracle_auc(auc_probabilities),
+        spec.target_auc,
+    )
+    return SurvivalOutcomeLaw(
+        spec,
+        calibration,
+        z,
+        tuple(point.horizon for point in spec.event_risks),
+        event_probabilities,
+        auc_probabilities,
+        multiplier,
+        center,
+        scale,
+    )
 
-    event_threshold = rng.exponential(size=z.size) / multiplier
-    censor_threshold = rng.exponential(size=z.size)
+
+def _draw_survival_arrays(
+    spec: TimeToEventOutcome,
+    baseline_cumulative: NDArray[np.float64],
+    multiplier: NDArray[np.float64],
+    rng: np.random.Generator,
+) -> tuple[
+    NDArray[np.float64],
+    NDArray[np.bool_],
+    NDArray[np.float64],
+    NDArray[np.float64],
+]:
+    horizons = np.asarray([point.horizon.days for point in spec.event_risks], dtype=np.float64)
+    censoring_cumulative = np.asarray(
+        [-np.log1p(-point.probability) for point in spec.censoring_risks], dtype=np.float64
+    )
+    event_threshold = rng.exponential(size=multiplier.size) / multiplier
+    censor_threshold = rng.exponential(size=multiplier.size)
     latent_event_time = _invert_piecewise(event_threshold, horizons, baseline_cumulative)
     censoring_time = _invert_piecewise(censor_threshold, horizons, censoring_cumulative)
     administrative = spec.administrative_horizon.days
     event = (latent_event_time <= censoring_time) & (latent_event_time <= administrative)
     observed_time = np.minimum(np.minimum(latent_event_time, censoring_time), administrative)
+    return observed_time, np.asarray(event, dtype=np.bool_), latent_event_time, censoring_time
 
+
+def _generate_survival(
+    spec: TimeToEventOutcome, z: NDArray[np.float64], rng: np.random.Generator
+) -> SurvivalGeneratedOutcome:
+    law = _calibrate_survival(spec, z, 0.0, 1.0 if np.ptp(z) > 0.0 else 0.0)
+    raw_hazards = law.calibration["baseline_cumulative_hazards"]
+    if not isinstance(raw_hazards, tuple):
+        raise RuntimeError("survival calibration parameters are malformed")
+    baseline_cumulative = np.asarray(raw_hazards, dtype=np.float64)
+    observed_time, event, latent_event_time, censoring_time = _draw_survival_arrays(
+        spec, baseline_cumulative, law.hazard_multipliers, rng
+    )
     checks: list[CalibrationCheck] = []
     for index, point in enumerate(spec.event_risks):
-        expected = float(1.0 - np.mean(np.exp(-baseline_cumulative[index] * multiplier)))
+        expected = float(
+            1.0 - np.mean(np.exp(-baseline_cumulative[index] * law.hazard_multipliers))
+        )
         realized = float(np.mean(latent_event_time <= point.horizon.days))
         checks.append(
             _check(
@@ -910,27 +1228,307 @@ def _generate_survival(
                 _probability_tolerance(point.probability, z.size),
             )
         )
-    calibration = CalibrationResult(
-        "piecewise_exponential_proportional_hazards",
-        (
-            ("signal_coefficient", beta),
-            ("hazard_ratio", float(np.exp(beta))),
-            ("auc_horizon_days", spec.auc_horizon.days),
-            ("baseline_cumulative_hazards", tuple(float(value) for value in baseline_cumulative)),
-            ("baseline_interval_hazards", tuple(float(value) for value in baseline_intervals)),
-            ("censoring_interval_hazards", tuple(float(value) for value in censoring_intervals)),
-        ),
-        tuple(checks),
-        _oracle_auc(-np.expm1(-_hazard_at_horizon(spec, baseline_cumulative) * multiplier)),
-        spec.target_auc,
-    )
     return SurvivalGeneratedOutcome(
         observed_time,
-        np.asarray(event, dtype=np.bool_),
+        event,
         latent_event_time,
         censoring_time,
-        calibration,
+        replace(law.calibration, checks=tuple(checks)),
     )
+
+
+def _select_row_indices(size: int, indices: ArrayLike | None) -> NDArray[np.int64] | None:
+    if indices is None:
+        return None
+    selected = integer_indices(indices, "indices")
+    if np.any(selected >= size):
+        raise ValueError("indices must be smaller than the calibrated row count")
+    return selected
+
+
+def _transport_outcome_law(law: OutcomeLaw, new_signal: NDArray[np.float64]) -> OutcomeLaw:
+    """Evaluate a calibrated outcome law on a pre-scaled score without recalibrating."""
+    z = np.asarray(new_signal, dtype=np.float64)
+    if z.ndim != 1 or not z.size or not np.isfinite(z).all():
+        raise CalibrationError("signal must be a finite non-empty one-dimensional array")
+    if isinstance(law, BinaryOutcomeLaw):
+        raw_intercept = law.calibration["intercept"]
+        raw_beta = law.calibration["signal_coefficient"]
+        if not isinstance(raw_intercept, float) or not isinstance(raw_beta, float):
+            raise RuntimeError("binary calibration parameters are malformed")
+        if law.calibration.family == "bernoulli_logit":
+            probabilities = expit(raw_intercept + raw_beta * z)
+        elif law.calibration.family == "bernoulli_log":
+            probabilities = np.exp(raw_intercept + raw_beta * z)
+        else:
+            probabilities = raw_intercept + raw_beta * z
+        if not np.isfinite(probabilities).all() or np.any(
+            (probabilities < 0.0) | (probabilities > 1.0)
+        ):
+            raise CalibrationError("transported binary conditional probabilities leave [0, 1]")
+        calibration = CalibrationResult(
+            law.calibration.family,
+            law.calibration.parameters,
+            (),
+            _oracle_auc(probabilities),
+            None,
+        )
+        return BinaryOutcomeLaw(
+            law.spec, calibration, z, probabilities, law.signal_center, law.signal_scale
+        )
+    if isinstance(law, ContinuousOutcomeLaw):
+        raw_intercept = law.calibration["intercept"]
+        raw_beta = law.calibration["signal_coefficient"]
+        if not isinstance(raw_intercept, float) or not isinstance(raw_beta, float):
+            raise RuntimeError("continuous calibration parameters are malformed")
+        means = raw_intercept + raw_beta * z
+        calibration = CalibrationResult(law.calibration.family, law.calibration.parameters, ())
+        return ContinuousOutcomeLaw(
+            law.spec,
+            calibration,
+            z,
+            means,
+            law.residual_standard_deviation,
+            law.signal_center,
+            law.signal_scale,
+        )
+    if isinstance(law, CountOutcomeLaw):
+        scalar_exposure = np.asarray(law.spec.exposure, dtype=np.float64)
+        if scalar_exposure.ndim != 0:
+            raise OutcomeSpecificationError(
+                "transporting CountOutcome across periods requires a scalar exposure"
+            )
+        raw_intercept = law.calibration["intercept"]
+        raw_beta = law.calibration["signal_coefficient"]
+        if not isinstance(raw_intercept, float) or not isinstance(raw_beta, float):
+            raise RuntimeError("count calibration parameters are malformed")
+        exposure = np.full(z.size, float(scalar_exposure), dtype=np.float64)
+        means = exposure * np.exp(raw_intercept + raw_beta * z)
+        if not np.isfinite(means).all() or np.any(means <= 0.0):
+            raise CalibrationError("transported count expected values must be finite and positive")
+        calibration = CalibrationResult(law.calibration.family, law.calibration.parameters, ())
+        return CountOutcomeLaw(
+            law.spec,
+            calibration,
+            z,
+            means,
+            exposure,
+            law.variance_to_mean,
+            law.signal_center,
+            law.signal_scale,
+        )
+    if isinstance(law, OrdinalOutcomeLaw):
+        raw_thresholds = law.calibration["thresholds"]
+        raw_beta = law.calibration["signal_coefficient"]
+        if not isinstance(raw_thresholds, tuple) or not isinstance(raw_beta, float):
+            raise RuntimeError("ordinal calibration parameters are malformed")
+        conditional_cdf = np.column_stack([expit(value - raw_beta * z) for value in raw_thresholds])
+        category_probabilities = np.diff(
+            np.column_stack([np.zeros(z.size), conditional_cdf, np.ones(z.size)]), axis=1
+        )
+        calibration = CalibrationResult(law.calibration.family, law.calibration.parameters, ())
+        return OrdinalOutcomeLaw(
+            law.spec,
+            calibration,
+            z,
+            category_probabilities,
+            law.categories,
+            law.signal_center,
+            law.signal_scale,
+        )
+    if isinstance(law, SurvivalOutcomeLaw):
+        raw_beta = law.calibration["signal_coefficient"]
+        raw_hazards = law.calibration["baseline_cumulative_hazards"]
+        if not isinstance(raw_beta, float) or not isinstance(raw_hazards, tuple):
+            raise RuntimeError("survival calibration parameters are malformed")
+        baseline_cumulative = np.asarray(raw_hazards, dtype=np.float64)
+        multiplier = _hazard_multiplier(raw_beta * z)
+        event_probabilities = -np.expm1(-multiplier[:, None] * baseline_cumulative[None, :])
+        auc_probabilities = -np.expm1(
+            -_hazard_at_horizon(law.spec, baseline_cumulative) * multiplier
+        )
+        calibration = CalibrationResult(
+            law.calibration.family,
+            law.calibration.parameters,
+            (),
+            _oracle_auc(auc_probabilities),
+            None,
+        )
+        return SurvivalOutcomeLaw(
+            law.spec,
+            calibration,
+            z,
+            law.horizons,
+            event_probabilities,
+            auc_probabilities,
+            multiplier,
+            law.signal_center,
+            law.signal_scale,
+        )
+    raise TypeError(f"unsupported outcome law: {type(law).__name__}")
+
+
+@overload
+def calibrate_outcome(spec: BinaryOutcome, signal: NDArray[np.float64]) -> BinaryOutcomeLaw: ...
+
+
+@overload
+def calibrate_outcome(
+    spec: ContinuousOutcome, signal: NDArray[np.float64]
+) -> ContinuousOutcomeLaw: ...
+
+
+@overload
+def calibrate_outcome(spec: CountOutcome, signal: NDArray[np.float64]) -> CountOutcomeLaw: ...
+
+
+@overload
+def calibrate_outcome(spec: OrdinalOutcome, signal: NDArray[np.float64]) -> OrdinalOutcomeLaw: ...
+
+
+@overload
+def calibrate_outcome(
+    spec: TimeToEventOutcome, signal: NDArray[np.float64]
+) -> SurvivalOutcomeLaw: ...
+
+
+@overload
+def calibrate_outcome(spec: OutcomeSpec, signal: NDArray[np.float64]) -> OutcomeLaw: ...
+
+
+def calibrate_outcome(spec: OutcomeSpec, signal: NDArray[np.float64]) -> OutcomeLaw:
+    """Calibrate an outcome model once on `signal` without drawing outcomes.
+
+    Standardises `signal` to mean zero and unit population standard deviation (or zeros if
+    constant), solves the model parameters and stores each row's exact conditional outcome
+    distribution so repeated draws share one fixed law.
+
+    Args:
+        spec: Outcome family and observable calibration targets.
+        signal: Finite, non-empty generating-score vector in row order.
+
+    Returns:
+        A read-only calibrated outcome law holding model parameters and per-row truth.
+
+    Raises:
+        OutcomeSpecificationError: Invalid exposure length, fewer than two rows for continuous
+            calibration, or a non-zero continuous effect with a constant score.
+        CalibrationError: The model cannot use the score or attain the requested targets.
+        TypeError: The outcome specification type is unsupported.
+    """
+    z, center, scale = _signal_stats(signal)
+    if isinstance(spec, BinaryOutcome):
+        return _calibrate_binary(spec, z, center, scale)
+    if isinstance(spec, ContinuousOutcome):
+        return _calibrate_continuous(spec, z, center, scale)
+    if isinstance(spec, CountOutcome):
+        return _calibrate_count(spec, z, center, scale)
+    if isinstance(spec, OrdinalOutcome):
+        return _calibrate_ordinal(spec, z, center, scale)
+    if isinstance(spec, TimeToEventOutcome):
+        return _calibrate_survival(spec, z, center, scale)
+    raise TypeError(f"unsupported outcome specification: {type(spec).__name__}")
+
+
+@overload
+def draw_outcome(
+    law: BinaryOutcomeLaw, rng: np.random.Generator, *, indices: ArrayLike | None = None
+) -> BinaryGeneratedOutcome: ...
+
+
+@overload
+def draw_outcome(
+    law: ContinuousOutcomeLaw, rng: np.random.Generator, *, indices: ArrayLike | None = None
+) -> ContinuousGeneratedOutcome: ...
+
+
+@overload
+def draw_outcome(
+    law: CountOutcomeLaw, rng: np.random.Generator, *, indices: ArrayLike | None = None
+) -> CountGeneratedOutcome: ...
+
+
+@overload
+def draw_outcome(
+    law: OrdinalOutcomeLaw, rng: np.random.Generator, *, indices: ArrayLike | None = None
+) -> OrdinalGeneratedOutcome: ...
+
+
+@overload
+def draw_outcome(
+    law: SurvivalOutcomeLaw, rng: np.random.Generator, *, indices: ArrayLike | None = None
+) -> SurvivalGeneratedOutcome: ...
+
+
+@overload
+def draw_outcome(
+    law: OutcomeLaw, rng: np.random.Generator, *, indices: ArrayLike | None = None
+) -> GeneratedOutcome: ...
+
+
+def draw_outcome(
+    law: OutcomeLaw,
+    rng: np.random.Generator,
+    *,
+    indices: ArrayLike | None = None,
+) -> GeneratedOutcome:
+    """Draw outcomes from a calibrated `OutcomeLaw` without recalibrating.
+
+    Draws are unfiltered samples from the frozen per-row distributions and do not raise
+    `RealizationError`.
+
+    Args:
+        law: Calibrated outcome law returned by `calibrate_outcome`.
+        rng: Seeded NumPy random generator.
+        indices: Optional zero-based row indices into `law` (repeats allowed). Defaults to all
+            calibrated rows in order.
+
+    Returns:
+        Read-only simulated outcomes carrying `law.calibration`.
+
+    Raises:
+        ValueError: Row indices are invalid or out of range.
+        TypeError: The outcome law type is unsupported.
+    """
+    selected = _select_row_indices(law.sample_count, indices)
+    if isinstance(law, BinaryOutcomeLaw):
+        probabilities = law.probabilities if selected is None else law.probabilities[selected]
+        values = rng.binomial(1, probabilities).astype(np.int8)
+        return BinaryGeneratedOutcome(values, law.calibration)
+    if isinstance(law, ContinuousOutcomeLaw):
+        means = law.means if selected is None else law.means[selected]
+        drawn = means + rng.normal(0.0, law.residual_standard_deviation, size=means.size)
+        return ContinuousGeneratedOutcome(np.asarray(drawn, dtype=np.float64), law.calibration)
+    if isinstance(law, CountOutcomeLaw):
+        means = law.expected_counts if selected is None else law.expected_counts[selected]
+        exposure = law.exposure if selected is None else law.exposure[selected]
+        counts = _draw_count_values(means, law.variance_to_mean, rng)
+        return CountGeneratedOutcome(counts, exposure, law.calibration)
+    if isinstance(law, OrdinalOutcomeLaw):
+        raw_thresholds = law.calibration["thresholds"]
+        raw_beta = law.calibration["signal_coefficient"]
+        if not isinstance(raw_thresholds, tuple) or not isinstance(raw_beta, float):
+            raise RuntimeError("ordinal calibration parameters are malformed")
+        z = law.signal if selected is None else law.signal[selected]
+        conditional_cdf = np.column_stack([expit(value - raw_beta * z) for value in raw_thresholds])
+        uniforms = rng.random(z.size)
+        codes = np.sum(uniforms[:, None] > conditional_cdf, axis=1).astype(np.int64)
+        return OrdinalGeneratedOutcome(codes, law.categories, law.calibration)
+    if isinstance(law, SurvivalOutcomeLaw):
+        raw_hazards = law.calibration["baseline_cumulative_hazards"]
+        if not isinstance(raw_hazards, tuple):
+            raise RuntimeError("survival calibration parameters are malformed")
+        baseline_cumulative = np.asarray(raw_hazards, dtype=np.float64)
+        multipliers = (
+            law.hazard_multipliers if selected is None else law.hazard_multipliers[selected]
+        )
+        observed_time, event, latent_event_time, censoring_time = _draw_survival_arrays(
+            law.spec, baseline_cumulative, multipliers, rng
+        )
+        return SurvivalGeneratedOutcome(
+            observed_time, event, latent_event_time, censoring_time, law.calibration
+        )
+    raise TypeError(f"unsupported outcome law: {type(law).__name__}")
 
 
 def generate_outcome(

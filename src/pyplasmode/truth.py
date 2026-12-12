@@ -345,10 +345,10 @@ def _resolve_weights(weights: WeightSpec, count: int, seed: int) -> NDArray[np.f
     return np.asarray(weights or tuple(1.0 for _ in range(count)), dtype=np.float64)
 
 
-def _completed_standardized(
+def _completed_standardized_stats(
     population: Population, *, required_features: tuple[str, ...] = ()
-) -> NDArray[np.float64]:
-    """Median-complete observed columns and retain missing columns as constants."""
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+    """Median-complete and standardise columns, returning arrays and preprocessing stats."""
     required = _indices(population, required_features)
     matrix = np.array(population.X[:, required] if required_features else population.X, copy=True)
     all_missing = np.isnan(matrix).all(axis=0)
@@ -369,7 +369,19 @@ def _completed_standardized(
     if constants:
         raise ValueError(f"truth features are constant: {constants}")
     scales[scales == 0.0] = 1.0
-    return np.asarray((matrix - np.mean(matrix, axis=0)) / scales, dtype=np.float64)
+    means = np.asarray(np.mean(matrix, axis=0), dtype=np.float64)
+    standardized = np.asarray((matrix - means) / scales, dtype=np.float64)
+    return standardized, medians, means, np.asarray(scales, dtype=np.float64)
+
+
+def _completed_standardized(
+    population: Population, *, required_features: tuple[str, ...] = ()
+) -> NDArray[np.float64]:
+    """Median-complete observed columns and retain missing columns as constants."""
+    standardized, _, _, _ = _completed_standardized_stats(
+        population, required_features=required_features
+    )
+    return standardized
 
 
 def _indices(population: Population, features: tuple[str, ...]) -> NDArray[np.int64]:
@@ -642,3 +654,254 @@ def materialize_truth(
     if isinstance(truth, CustomTruth):
         return _materialize_custom(truth, population, seed)
     raise TypeError(f"unsupported truth specification: {type(truth).__name__}")
+
+
+@dataclass(frozen=True, slots=True)
+class _TruthTransform:
+    """Frozen feature-to-score transform for transporting a built-in truth across periods."""
+
+    kind: TruthKind
+    required_features: tuple[str, ...]
+    medians: NDArray[np.float64]
+    column_means: NDArray[np.float64]
+    column_scales: NDArray[np.float64]
+    weights: NDArray[np.float64]
+    group_member_indices: tuple[tuple[int, ...], ...]
+    interaction_operation: Literal["product", "threshold"] | None
+    interaction_threshold: float
+    center: float
+    scale: float
+    direct_features: tuple[str, ...]
+    admissible_groups: tuple[RecoveryGroup, ...]
+    feature_weights: tuple[FeatureWeight, ...]
+    description: str
+
+
+def _freeze_truth_spec(
+    truth: TruthSpec,
+    population: Population,
+    *,
+    seed: int,
+    feature_sets: FeatureSets | None,
+) -> TruthSpec:
+    """Resolve automatic feature and weight draws once so later periods share the same truth."""
+    if isinstance(truth, SparseTruth) and (
+        truth.count is not None or isinstance(truth.weights, SampledWeights)
+    ):
+        materialized = materialize_truth(truth, population, seed=seed, feature_sets=feature_sets)
+        return SparseTruth(
+            features=materialized.direct_features,
+            weights=tuple(item.weight for item in materialized.weights),
+            max_absolute_correlation=truth.max_absolute_correlation,
+        )
+    if isinstance(truth, CorrelatedTruth) and (
+        (truth.signal_form == "sentinels" and not truth.sentinels)
+        or isinstance(truth.weights, SampledWeights)
+    ):
+        materialized = materialize_truth(truth, population, seed=seed, feature_sets=feature_sets)
+        resolved_weights = _resolve_weights(truth.weights, len(truth.group_names), seed)
+        return CorrelatedTruth(
+            truth.group_names,
+            materialized.direct_features if truth.signal_form == "sentinels" else (),
+            weights=tuple(float(value) for value in resolved_weights),
+            signal_form=truth.signal_form,
+        )
+    if isinstance(truth, ModuleTruth) and isinstance(truth.weights, SampledWeights):
+        materialized = materialize_truth(truth, population, seed=seed, feature_sets=feature_sets)
+        return ModuleTruth(
+            truth.set_name,
+            weights=tuple(item.weight for item in materialized.weights),
+        )
+    return truth
+
+
+def _materialize_with_transform(
+    truth: TruthSpec,
+    population: Population,
+    *,
+    seed: int,
+    feature_sets: FeatureSets | None = None,
+) -> tuple[MaterializedTruth, _TruthTransform | None]:
+    """Materialise `truth` and return a frozen transform for built-in specifications."""
+    materialized = materialize_truth(truth, population, seed=seed, feature_sets=feature_sets)
+    if isinstance(truth, CustomTruth):
+        return materialized, None
+    if isinstance(truth, NullTruth):
+        empty = np.empty(0, dtype=np.float64)
+        return materialized, _TruthTransform(
+            kind="null",
+            required_features=(),
+            medians=empty,
+            column_means=empty,
+            column_scales=empty,
+            weights=empty,
+            group_member_indices=(),
+            interaction_operation=None,
+            interaction_threshold=0.0,
+            center=0.0,
+            scale=0.0,
+            direct_features=(),
+            admissible_groups=(),
+            feature_weights=(),
+            description=materialized.description,
+        )
+    if isinstance(truth, SparseTruth):
+        required = materialized.direct_features
+        _, medians, means, scales = _completed_standardized_stats(
+            population, required_features=required
+        )
+        weights = np.asarray([item.weight for item in materialized.weights], dtype=np.float64)
+        return materialized, _TruthTransform(
+            kind="sparse",
+            required_features=required,
+            medians=medians,
+            column_means=means,
+            column_scales=scales,
+            weights=weights,
+            group_member_indices=(),
+            interaction_operation=None,
+            interaction_threshold=0.0,
+            center=materialized.center,
+            scale=materialized.scale,
+            direct_features=materialized.direct_features,
+            admissible_groups=(),
+            feature_weights=materialized.weights,
+            description=materialized.description,
+        )
+    if isinstance(truth, CorrelatedTruth):
+        if feature_sets is None:
+            raise ValueError("CorrelatedTruth requires FeatureSets")
+        groups = tuple(feature_sets.get(name) for name in truth.group_names)
+        if truth.signal_form == "sentinels":
+            required = materialized.direct_features
+            _, medians, means, scales = _completed_standardized_stats(
+                population, required_features=required
+            )
+            weights = np.asarray([item.weight for item in materialized.weights], dtype=np.float64)
+            member_indices: tuple[tuple[int, ...], ...] = ()
+        else:
+            required = tuple(
+                dict.fromkeys(feature for group in groups for feature in group.members)
+            )
+            _, medians, means, scales = _completed_standardized_stats(
+                population, required_features=required
+            )
+            positions = {feature: index for index, feature in enumerate(required)}
+            member_indices = tuple(
+                tuple(positions[feature] for feature in group.members) for group in groups
+            )
+            weights = _resolve_weights(truth.weights, len(groups), seed)
+        return materialized, _TruthTransform(
+            kind="correlated",
+            required_features=required,
+            medians=medians,
+            column_means=means,
+            column_scales=scales,
+            weights=weights,
+            group_member_indices=member_indices,
+            interaction_operation=None,
+            interaction_threshold=0.0,
+            center=materialized.center,
+            scale=materialized.scale,
+            direct_features=materialized.direct_features,
+            admissible_groups=materialized.admissible_groups,
+            feature_weights=materialized.weights,
+            description=materialized.description,
+        )
+    if isinstance(truth, ModuleTruth):
+        required = tuple(item.feature for item in materialized.weights)
+        _, medians, means, scales = _completed_standardized_stats(
+            population, required_features=required
+        )
+        weights = np.asarray([item.weight for item in materialized.weights], dtype=np.float64)
+        return materialized, _TruthTransform(
+            kind="module",
+            required_features=required,
+            medians=medians,
+            column_means=means,
+            column_scales=scales,
+            weights=weights,
+            group_member_indices=(),
+            interaction_operation=None,
+            interaction_threshold=0.0,
+            center=materialized.center,
+            scale=materialized.scale,
+            direct_features=(),
+            admissible_groups=(),
+            feature_weights=materialized.weights,
+            description=materialized.description,
+        )
+    if isinstance(truth, InteractionTruth):
+        required = truth.features
+        _, medians, means, scales = _completed_standardized_stats(
+            population, required_features=required
+        )
+        return materialized, _TruthTransform(
+            kind="interaction",
+            required_features=required,
+            medians=medians,
+            column_means=means,
+            column_scales=scales,
+            weights=np.empty(0, dtype=np.float64),
+            group_member_indices=(),
+            interaction_operation=truth.operation,
+            interaction_threshold=truth.threshold,
+            center=materialized.center,
+            scale=materialized.scale,
+            direct_features=materialized.direct_features,
+            admissible_groups=(),
+            feature_weights=(),
+            description=materialized.description,
+        )
+    raise TypeError(f"unsupported truth specification: {type(truth).__name__}")
+
+
+def _apply_truth_transform(transform: _TruthTransform, population: Population) -> MaterializedTruth:
+    """Apply a frozen feature-to-score transform to another population without refitting."""
+    if transform.kind == "null":
+        return MaterializedTruth(
+            kind="null",
+            signal=np.zeros(population.sample_count, dtype=np.float64),
+            feature_universe=population.feature_ids,
+            center=0.0,
+            scale=0.0,
+            description=transform.description,
+        )
+    columns = _indices(population, transform.required_features)
+    matrix = np.array(population.X[:, columns], copy=True)
+    missing_rows, missing_columns = np.where(np.isnan(matrix))
+    matrix[missing_rows, missing_columns] = transform.medians[missing_columns]
+    standardized = np.asarray(
+        (matrix - transform.column_means) / transform.column_scales, dtype=np.float64
+    )
+    if transform.kind == "interaction":
+        left = standardized[:, 0]
+        right = standardized[:, 1]
+        if transform.interaction_operation == "product":
+            raw = left * right
+        else:
+            raw = (
+                (left > transform.interaction_threshold) & (right > transform.interaction_threshold)
+            ).astype(float)
+    elif transform.kind == "correlated" and transform.group_member_indices:
+        group_states = np.column_stack(
+            [
+                np.mean(standardized[:, list(members)], axis=1)
+                for members in transform.group_member_indices
+            ]
+        )
+        raw = np.asarray(group_states @ transform.weights, dtype=np.float64)
+    else:
+        raw = np.asarray(standardized @ transform.weights, dtype=np.float64)
+    signal = np.asarray((raw - transform.center) / transform.scale, dtype=np.float64)
+    return MaterializedTruth(
+        kind=transform.kind,
+        signal=signal,
+        feature_universe=population.feature_ids,
+        direct_features=transform.direct_features,
+        admissible_groups=transform.admissible_groups,
+        weights=transform.feature_weights,
+        center=transform.center,
+        scale=transform.scale,
+        description=transform.description,
+    )

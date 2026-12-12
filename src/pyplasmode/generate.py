@@ -5,19 +5,29 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 from pyplasmode._validation import indices as integer_indices
 from pyplasmode._validation import integer
-from pyplasmode.data import Population, PopulationPartition, SamplingMethod, sample_population
+from pyplasmode.data import (
+    Population,
+    PopulationPartition,
+    ResampledPopulation,
+    SamplingMethod,
+    sample_population,
+)
 from pyplasmode.outcomes import (
     BinaryGeneratedOutcome,
+    CalibrationResult,
     ContinuousGeneratedOutcome,
     CountGeneratedOutcome,
     GeneratedOutcome,
     OrdinalGeneratedOutcome,
+    OutcomeLaw,
     OutcomeSpec,
     SurvivalGeneratedOutcome,
+    calibrate_outcome,
+    draw_outcome,
     generate_outcome,
 )
 from pyplasmode.structures import FeatureSets
@@ -372,4 +382,174 @@ def generate_partitioned(
         original_lineage[0],
         original_lineage[1],
         original_lineage[2],
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class CalibratedPopulation:
+    """A population with a fixed generating score and calibrated outcome law.
+
+    Calibrating once holds feature imputation, standardisation, recovery targets and outcome
+    parameters fixed across repeated draws.
+
+    Attributes:
+        population: Source feature matrix and feature IDs.
+        truth: Generating score and recovery targets materialised once on `population`.
+        outcome_law: Outcome model calibrated once on `truth.signal`, holding each row's exact
+            conditional distribution.
+        seed: Non-negative seed used to materialise `truth`.
+    """
+
+    population: Population
+    truth: MaterializedTruth
+    outcome_law: OutcomeLaw
+    seed: int
+
+    @property
+    def calibration(self) -> CalibrationResult:
+        """Return the outcome model's fixed calibration parameters."""
+        return self.outcome_law.calibration
+
+    @property
+    def sample_count(self) -> int:
+        """Return the number of rows in the calibrated population."""
+        return self.population.sample_count
+
+    @property
+    def feature_ids(self) -> tuple[str, ...]:
+        """Return feature IDs in column order."""
+        return self.population.feature_ids
+
+
+def _draw_population_rows(
+    population: Population,
+    *,
+    sample_size: int | None,
+    indices: ArrayLike | None,
+    sampling_method: SamplingMethod,
+    weights: ArrayLike | None,
+    rng: np.random.Generator,
+) -> tuple[ResampledPopulation, SamplingMethod]:
+    """Select rows either by sampling or by explicit zero-based population indices."""
+    if (sample_size is None) == (indices is None):
+        raise ValueError("specify exactly one of sample_size or indices")
+    if indices is not None:
+        if weights is not None:
+            raise ValueError("weights cannot be combined with explicit indices")
+        selected = integer_indices(indices, "indices")
+        if np.any(selected >= population.sample_count):
+            raise ValueError("indices must be smaller than the population row count")
+        used_method: SamplingMethod = (
+            "without_replacement"
+            if np.unique(selected).size == selected.size
+            else "with_replacement"
+        )
+        return ResampledPopulation(population.X[selected], population.feature_ids, selected), (
+            used_method
+        )
+    if sample_size is None:
+        raise RuntimeError("sample_size is missing")
+    sampled = sample_population(
+        population,
+        sample_size,
+        rng,
+        method=sampling_method,
+        weights=weights,
+    )
+    return sampled, sampling_method
+
+
+def calibrate_population(
+    population: Population,
+    *,
+    truth: TruthSpec,
+    outcome: OutcomeSpec,
+    seed: int,
+    feature_sets: FeatureSets | None = None,
+) -> CalibratedPopulation:
+    """Materialise the generating score and calibrate the outcome model once on `population`.
+
+    Use the returned `CalibratedPopulation` with `draw_plasmode` to draw repeated studies from
+    one fixed law without recalibrating on each draw.
+
+    Args:
+        population: Source feature matrix and feature IDs.
+        truth: Generating signal specification.
+        outcome: Outcome family and observable calibration targets.
+        seed: Non-negative seed for automatic feature choices, sampled weights or custom signals.
+        feature_sets: Named feature groups required by `CorrelatedTruth` and `ModuleTruth`.
+
+    Returns:
+        A read-only calibrated population holding the fixed truth and outcome law.
+
+    Raises:
+        ValueError: Invalid seed or signal specification, or an infeasible generating score.
+        TypeError: The truth or outcome specification type is unsupported.
+        OutcomeSpecificationError: Invalid outcome settings for the population.
+        CalibrationError: Outcome targets are unattainable on `population`.
+    """
+    integer(seed, "seed")
+    materialized = materialize_truth(
+        truth,
+        population,
+        seed=seed,
+        feature_sets=feature_sets,
+    )
+    law = calibrate_outcome(outcome, materialized.signal)
+    return CalibratedPopulation(population, materialized, law, seed)
+
+
+def draw_plasmode(
+    calibrated: CalibratedPopulation,
+    *,
+    sample_size: int | None = None,
+    seed: int,
+    sampling_method: SamplingMethod = "with_replacement",
+    indices: ArrayLike | None = None,
+    weights: ArrayLike | None = None,
+) -> Plasmode:
+    """Draw one study from a fixed `CalibratedPopulation` without recalibrating.
+
+    Specify either `sample_size` (to sample rows from `calibrated.population`) or explicit
+    `indices` (to draw outcomes for specific population rows in order).
+
+    Args:
+        calibrated: Population and fixed outcome law from `calibrate_population`.
+        sample_size: Positive number of rows to draw. Mutually exclusive with `indices`.
+        seed: Non-negative seed for row sampling and outcome draws.
+        sampling_method: Whether repeats are allowed when sampling with `sample_size`.
+        indices: Explicit zero-based row indices into `calibrated.population`. Mutually exclusive
+            with `sample_size` and `weights`.
+        weights: Optional finite non-negative sampling weights, one per population row, used when
+            sampling with `sample_size`.
+
+    Returns:
+        A `Plasmode` whose generating score and outcome calibration match `calibrated`.
+
+    Raises:
+        ValueError: Invalid seed, row selection, sampling method or weights.
+    """
+    integer(seed, "seed")
+    row_seed, outcome_seed = np.random.SeedSequence(seed).spawn(2)
+    sampled, used_method = _draw_population_rows(
+        calibrated.population,
+        sample_size=sample_size,
+        indices=indices,
+        sampling_method=sampling_method,
+        weights=weights,
+        rng=np.random.default_rng(row_seed),
+    )
+    generated = draw_outcome(
+        calibrated.outcome_law,
+        np.random.default_rng(outcome_seed),
+        indices=sampled.source_indices,
+    )
+    return Plasmode(
+        sampled.X,
+        sampled.feature_ids,
+        generated,
+        replace(calibrated.truth, signal=calibrated.truth.signal[sampled.source_indices]),
+        sampled.source_indices,
+        seed,
+        used_method,
     )
