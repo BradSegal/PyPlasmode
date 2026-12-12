@@ -345,57 +345,9 @@ def _resolve_weights(weights: WeightSpec, count: int, seed: int) -> NDArray[np.f
     return np.asarray(weights or tuple(1.0 for _ in range(count)), dtype=np.float64)
 
 
-def _standardize_vector(
-    values: NDArray[np.float64],
-) -> tuple[NDArray[np.float64], float, float, float, float]:
-    """Standardise one finite vector, returning `(z, reference, peak, offset, scale)`."""
-    if np.all(values == values[0]):
-        return np.zeros_like(values), 0.0, 1.0, float(values[0]), 0.0
-    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
-        mean = float(np.mean(values))
-        scale = float(np.std(values))
-        if np.isfinite(mean) and np.isfinite(scale) and scale > 0.0:
-            z = (values - mean) / scale
-            if (
-                np.isfinite(z).all()
-                and np.isclose(float(np.mean(z)), 0.0, atol=1e-10)
-                and np.isclose(float(np.std(z)), 1.0, rtol=1e-8, atol=1e-10)
-            ):
-                return z, 0.0, 1.0, mean, scale
-        reference = float(values[0])
-        shifted = values - reference
-        if not np.isfinite(shifted).all():
-            reference = 0.0
-            shifted = values
-        peak = float(np.max(np.abs(shifted)))
-        if not np.isfinite(peak) or peak == 0.0:
-            raise ValueError("feature cannot be standardised without overflow or underflow")
-        unit = shifted / peak
-        unit_offset = float(np.mean(unit))
-        unit_centered = unit - unit_offset
-        unit_scale = float(np.std(unit_centered))
-        if not np.isfinite(unit_scale) or unit_scale == 0.0:
-            raise ValueError("feature cannot be standardised without overflow or underflow")
-        z = unit_centered / unit_scale
-        if (
-            not np.isfinite(z).all()
-            or not np.isclose(float(np.mean(z)), 0.0, atol=1e-10)
-            or not np.isclose(float(np.std(z)), 1.0, rtol=1e-8, atol=1e-10)
-        ):
-            raise ValueError("feature cannot be standardised accurately in float64")
-        return z, reference, peak, unit_offset, unit_scale
-
-
 def _completed_standardized_stats(
     population: Population, *, required_features: tuple[str, ...] = ()
-) -> tuple[
-    NDArray[np.float64],
-    NDArray[np.float64],
-    NDArray[np.float64],
-    NDArray[np.float64],
-    NDArray[np.float64],
-    NDArray[np.float64],
-]:
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
     """Median-complete and standardise columns, returning arrays and preprocessing stats."""
     required = _indices(population, required_features)
     matrix = np.array(population.X[:, required] if required_features else population.X, copy=True)
@@ -410,37 +362,23 @@ def _completed_standardized_stats(
     medians[observed] = np.nanmedian(matrix[:, observed], axis=0)
     missing_rows, missing_columns = np.where(np.isnan(matrix))
     matrix[missing_rows, missing_columns] = medians[missing_columns]
-
-    column_count = matrix.shape[1]
-    standardized = np.zeros_like(matrix, dtype=np.float64)
-    references = np.zeros(column_count, dtype=np.float64)
-    peaks = np.ones(column_count, dtype=np.float64)
-    offsets = np.zeros(column_count, dtype=np.float64)
-    scales = np.ones(column_count, dtype=np.float64)
-    constants: list[str] = []
-    for index in range(column_count):
-        col = matrix[:, index]
-        if np.all(col == col[0]):
-            if required_features:
-                constants.append(required_features[index])
-            offsets[index] = float(col[0])
-            continue
-        z, ref, peak, offset, scale = _standardize_vector(col)
-        standardized[:, index] = z
-        references[index] = ref
-        peaks[index] = peak
-        offsets[index] = offset
-        scales[index] = scale
+    scales = np.std(matrix, axis=0)
+    constants = tuple(
+        feature for feature, scale in zip(required_features, scales, strict=False) if scale == 0.0
+    )
     if constants:
-        raise ValueError(f"truth features are constant: {tuple(constants)}")
-    return standardized, medians, references, peaks, offsets, scales
+        raise ValueError(f"truth features are constant: {constants}")
+    scales[scales == 0.0] = 1.0
+    means = np.asarray(np.mean(matrix, axis=0), dtype=np.float64)
+    standardized = np.asarray((matrix - means) / scales, dtype=np.float64)
+    return standardized, medians, means, np.asarray(scales, dtype=np.float64)
 
 
 def _completed_standardized(
     population: Population, *, required_features: tuple[str, ...] = ()
 ) -> NDArray[np.float64]:
     """Median-complete observed columns and retain missing columns as constants."""
-    standardized, _, _, _, _, _ = _completed_standardized_stats(
+    standardized, _, _, _ = _completed_standardized_stats(
         population, required_features=required_features
     )
     return standardized
@@ -457,12 +395,11 @@ def _indices(population: Population, features: tuple[str, ...]) -> NDArray[np.in
 def _standardize_signal(signal: NDArray[np.float64]) -> tuple[NDArray[np.float64], float, float]:
     if signal.ndim != 1 or not np.isfinite(signal).all():
         raise ValueError("truth signal must be finite and one-dimensional")
-    z, ref, peak, offset, scale = _standardize_vector(signal)
-    if scale <= 0.0:
+    center = float(np.mean(signal))
+    scale = float(np.std(signal))
+    if not np.isfinite(scale) or scale <= 0.0:
         raise ValueError("a non-null truth signal must be nonconstant")
-    reported_center = offset if (ref == 0.0 and peak == 1.0) else ref + peak * offset
-    reported_scale = scale if (ref == 0.0 and peak == 1.0) else peak * scale
-    return z, reported_center, reported_scale
+    return (signal - center) / scale, center, scale
 
 
 def _weighted_signal(
@@ -470,17 +407,7 @@ def _weighted_signal(
 ) -> NDArray[np.float64]:
     if not np.isfinite(weights).all() or np.all(weights == 0.0):
         raise ValueError("truth weights must be finite and not all zero")
-    peak = float(np.max(np.abs(weights)))
-    unit_weights = weights / peak
-    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
-        raw = np.asarray(standardized[:, indices] @ weights, dtype=np.float64)
-        unit_raw = np.asarray(standardized[:, indices] @ unit_weights, dtype=np.float64)
-        unit_std = float(np.std(unit_raw))
-    if not np.isfinite(raw).all():
-        raise ValueError("truth signal must be finite and one-dimensional")
-    if unit_std <= 1e-12 * float(np.sum(np.abs(unit_weights))):
-        raise ValueError("a non-null truth signal must be nonconstant")
-    return raw
+    return np.asarray(standardized[:, indices] @ weights, dtype=np.float64)
 
 
 def _select_sparse(
@@ -654,7 +581,7 @@ def materialize_truth(
                     for group in groups
                 ]
             )
-            raw = _weighted_signal(group_states, np.arange(len(groups), dtype=np.int64), weights)
+            raw = np.asarray(group_states @ weights, dtype=np.float64)
             contributions: dict[str, float] = dict.fromkeys(required, 0.0)
             for group, weight in zip(groups, weights, strict=True):
                 for feature in group.members:
@@ -736,9 +663,7 @@ class _TruthTransform:
     kind: TruthKind
     required_features: tuple[str, ...]
     medians: NDArray[np.float64]
-    column_references: NDArray[np.float64]
-    column_peaks: NDArray[np.float64]
-    column_offsets: NDArray[np.float64]
+    column_means: NDArray[np.float64]
     column_scales: NDArray[np.float64]
     weights: NDArray[np.float64]
     group_member_indices: tuple[tuple[int, ...], ...]
@@ -807,9 +732,7 @@ def _materialize_with_transform(
             kind="null",
             required_features=(),
             medians=empty,
-            column_references=empty,
-            column_peaks=empty,
-            column_offsets=empty,
+            column_means=empty,
             column_scales=empty,
             weights=empty,
             group_member_indices=(),
@@ -824,7 +747,7 @@ def _materialize_with_transform(
         )
     if isinstance(truth, SparseTruth):
         required = materialized.direct_features
-        _, medians, references, peaks, offsets, scales = _completed_standardized_stats(
+        _, medians, means, scales = _completed_standardized_stats(
             population, required_features=required
         )
         weights = np.asarray([item.weight for item in materialized.weights], dtype=np.float64)
@@ -832,9 +755,7 @@ def _materialize_with_transform(
             kind="sparse",
             required_features=required,
             medians=medians,
-            column_references=references,
-            column_peaks=peaks,
-            column_offsets=offsets,
+            column_means=means,
             column_scales=scales,
             weights=weights,
             group_member_indices=(),
@@ -853,7 +774,7 @@ def _materialize_with_transform(
         groups = tuple(feature_sets.get(name) for name in truth.group_names)
         if truth.signal_form == "sentinels":
             required = materialized.direct_features
-            _, medians, references, peaks, offsets, scales = _completed_standardized_stats(
+            _, medians, means, scales = _completed_standardized_stats(
                 population, required_features=required
             )
             weights = np.asarray([item.weight for item in materialized.weights], dtype=np.float64)
@@ -862,7 +783,7 @@ def _materialize_with_transform(
             required = tuple(
                 dict.fromkeys(feature for group in groups for feature in group.members)
             )
-            _, medians, references, peaks, offsets, scales = _completed_standardized_stats(
+            _, medians, means, scales = _completed_standardized_stats(
                 population, required_features=required
             )
             positions = {feature: index for index, feature in enumerate(required)}
@@ -874,9 +795,7 @@ def _materialize_with_transform(
             kind="correlated",
             required_features=required,
             medians=medians,
-            column_references=references,
-            column_peaks=peaks,
-            column_offsets=offsets,
+            column_means=means,
             column_scales=scales,
             weights=weights,
             group_member_indices=member_indices,
@@ -891,7 +810,7 @@ def _materialize_with_transform(
         )
     if isinstance(truth, ModuleTruth):
         required = tuple(item.feature for item in materialized.weights)
-        _, medians, references, peaks, offsets, scales = _completed_standardized_stats(
+        _, medians, means, scales = _completed_standardized_stats(
             population, required_features=required
         )
         weights = np.asarray([item.weight for item in materialized.weights], dtype=np.float64)
@@ -899,9 +818,7 @@ def _materialize_with_transform(
             kind="module",
             required_features=required,
             medians=medians,
-            column_references=references,
-            column_peaks=peaks,
-            column_offsets=offsets,
+            column_means=means,
             column_scales=scales,
             weights=weights,
             group_member_indices=(),
@@ -916,16 +833,14 @@ def _materialize_with_transform(
         )
     if isinstance(truth, InteractionTruth):
         required = truth.features
-        _, medians, references, peaks, offsets, scales = _completed_standardized_stats(
+        _, medians, means, scales = _completed_standardized_stats(
             population, required_features=required
         )
         return materialized, _TruthTransform(
             kind="interaction",
             required_features=required,
             medians=medians,
-            column_references=references,
-            column_peaks=peaks,
-            column_offsets=offsets,
+            column_means=means,
             column_scales=scales,
             weights=np.empty(0, dtype=np.float64),
             group_member_indices=(),
@@ -956,39 +871,29 @@ def _apply_truth_transform(transform: _TruthTransform, population: Population) -
     matrix = np.array(population.X[:, columns], copy=True)
     missing_rows, missing_columns = np.where(np.isnan(matrix))
     matrix[missing_rows, missing_columns] = transform.medians[missing_columns]
-    standardized = np.empty_like(matrix, dtype=np.float64)
-    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
-        for index in range(matrix.shape[1]):
-            ref = float(transform.column_references[index])
-            peak = float(transform.column_peaks[index])
-            offset = float(transform.column_offsets[index])
-            scale = float(transform.column_scales[index])
-            col = matrix[:, index]
-            if ref == 0.0 and peak == 1.0:
-                standardized[:, index] = (col - offset) / scale
-            else:
-                standardized[:, index] = (((col - ref) / peak) - offset) / scale
-        if transform.kind == "interaction":
-            left = standardized[:, 0]
-            right = standardized[:, 1]
-            if transform.interaction_operation == "product":
-                raw = left * right
-            else:
-                raw = (
-                    (left > transform.interaction_threshold)
-                    & (right > transform.interaction_threshold)
-                ).astype(float)
-        elif transform.kind == "correlated" and transform.group_member_indices:
-            group_states = np.column_stack(
-                [
-                    np.mean(standardized[:, list(members)], axis=1)
-                    for members in transform.group_member_indices
-                ]
-            )
-            raw = np.asarray(group_states @ transform.weights, dtype=np.float64)
+    standardized = np.asarray(
+        (matrix - transform.column_means) / transform.column_scales, dtype=np.float64
+    )
+    if transform.kind == "interaction":
+        left = standardized[:, 0]
+        right = standardized[:, 1]
+        if transform.interaction_operation == "product":
+            raw = left * right
         else:
-            raw = np.asarray(standardized @ transform.weights, dtype=np.float64)
-        signal = np.asarray((raw - transform.center) / transform.scale, dtype=np.float64)
+            raw = (
+                (left > transform.interaction_threshold) & (right > transform.interaction_threshold)
+            ).astype(float)
+    elif transform.kind == "correlated" and transform.group_member_indices:
+        group_states = np.column_stack(
+            [
+                np.mean(standardized[:, list(members)], axis=1)
+                for members in transform.group_member_indices
+            ]
+        )
+        raw = np.asarray(group_states @ transform.weights, dtype=np.float64)
+    else:
+        raw = np.asarray(standardized @ transform.weights, dtype=np.float64)
+    signal = np.asarray((raw - transform.center) / transform.scale, dtype=np.float64)
     return MaterializedTruth(
         kind=transform.kind,
         signal=signal,
