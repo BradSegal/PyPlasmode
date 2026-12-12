@@ -225,12 +225,13 @@ def test_ill_conditioned_feature_interaction_and_weights_are_refused_with_guidan
     # 1-ULP feature column names the offending column and tells the caller how to fix it.
     u = float(np.nextafter(1.0, 2.0))
     pop_ulp = Population(np.array([[1.0, -1.0], [1.0, 1.0], [u, -1.0], [u, 1.0]]), ("a", "b"))
-    with pytest.raises(ValueError, match=r"feature 'a'.*subtract a constant or rescale"):
+    with pytest.raises(ValueError, match=r"feature 'a'.*Subtract a reference") as error:
         materialize_truth(SparseTruth(features=("a", "b")), pop_ulp, seed=0)
+    assert "start date" not in str(error.value)
 
     # Constant-up-to-roundoff product interactions (non-zero and zero-support) are refused.
     X_const_prod = np.array([[-1.0, 0.3], [1.0, 0.7], [-1.0, 0.3], [1.0, 0.7]])
-    with pytest.raises(ValueError, match=r"interaction signal.*subtract a constant or rescale"):
+    with pytest.raises(ValueError, match=r"Period 'A'.*product is constant up to rounding"):
         ppm.calibrate_temporal_population(
             Population(X_const_prod, ("a", "b")),
             periods=("A", "A", "B", "B"),
@@ -244,13 +245,13 @@ def test_ill_conditioned_feature_interaction_and_weights_are_refused_with_guidan
     X_zero_prod = np.array(
         [[0.1, 0.0], [0.2, 0.0], [-0.1, 0.0], [-0.2, 0.0], [0.0, 1.0], [0.0, -1.0]]
     )
-    with pytest.raises(ValueError, match=r"interaction signal.*subtract a constant or rescale"):
+    with pytest.raises(ValueError, match=r"interaction signal.*features never occur together"):
         materialize_truth(
             InteractionTruth(("a", "b"), operation="product"),
             Population(X_zero_prod, ("a", "b")),
             seed=0,
         )
-    with pytest.raises(ValueError, match=r"interaction signal.*subtract a constant or rescale"):
+    with pytest.raises(ValueError, match=r"Period 'A'.*features never occur together"):
         ppm.calibrate_temporal_population(
             Population(np.vstack((X_zero_prod, X_zero_prod)), ("a", "b")),
             periods=("A",) * 6 + ("B",) * 6,
@@ -264,7 +265,7 @@ def test_ill_conditioned_feature_interaction_and_weights_are_refused_with_guidan
 
     # Exact threshold ties (within float64 roundoff) count as equal, so not above.
     X_tie = np.array([[0.2, 0.2], [0.5, 0.5]])
-    with pytest.raises(ValueError, match="nonconstant"):
+    with pytest.raises(ValueError, match="No row has both features above the cutoff"):
         materialize_truth(
             InteractionTruth(("a", "b"), operation="threshold", threshold=1.0),
             Population(X_tie, ("a", "b")),
@@ -313,8 +314,9 @@ def test_ill_conditioned_feature_interaction_and_weights_are_refused_with_guidan
 
     # Subnormal weight 5e-324 is refused instead of collapsing middle rows; normal scaling matches.
     pop_seq = Population(np.array([[0.0], [1.0], [2.0], [3.0]]), ("x",))
-    with pytest.raises(ValueError, match=r"truth signal.*subtract a constant or rescale"):
+    with pytest.raises(ValueError, match=r"truth signal.*use larger weights") as error:
         materialize_truth(SparseTruth(features=("x",), weights=(5e-324,)), pop_seq, seed=0)
+    assert "start date" not in str(error.value)
     base = materialize_truth(SparseTruth(features=("x",), weights=(1.0,)), pop_seq, seed=0)
     for factor in (1e-100, 1e-6, 1e6, 1e100):
         scaled = materialize_truth(SparseTruth(features=("x",), weights=(factor,)), pop_seq, seed=0)
@@ -322,7 +324,7 @@ def test_ill_conditioned_feature_interaction_and_weights_are_refused_with_guidan
 
     # Collinear weighted cancellation is refused rather than amplifying float64 roundoff.
     pop_col = Population(np.array([[0.3, 10.3], [0.7, 10.7]]), ("a", "b"))
-    with pytest.raises(ValueError, match=r"truth signal.*subtract a constant or rescale"):
+    with pytest.raises(ValueError, match=r"truth signal.*cancel"):
         materialize_truth(SparseTruth(features=("a", "b"), weights=(2.0, -2.0)), pop_col, seed=0)
 
 

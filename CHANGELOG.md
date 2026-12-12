@@ -1,12 +1,10 @@
 # Changelog
 
-## Unreleased
+## 1.3.0
 
 Five additions (sampled signal weights, weighted edge coverage, fixed population outcome laws,
 time-varying outcome laws and individual treatment effects), standardisation precision checks for
-ill-conditioned inputs, and documentation updates. Existing results on ordinary well-conditioned
-inputs match the previous release; ill-conditioned feature columns, interactions, weights and
-direct scores change as noted under Fixed.
+ill-conditioned inputs, and documentation updates.
 
 ### Added
 
@@ -24,10 +22,11 @@ direct scores change as noted under Fixed.
   `draw_potential_outcomes`, `calibrate_treatment_population` and `draw_treatment_plasmode` (with
   return types and coupling alias in `pyplasmode.treatment`) for binary and continuous outcomes,
   with separate risk (`truth`) and effect-modifier (`effect_truth`) signals, `average_effect`,
-  signed `effect_log_odds` for binary outcomes (reporting the resulting risk-scale
+  signed `effect_slope_per_sd` for binary outcomes (change in the treatment log odds ratio per
+  standard deviation of the modifier, with the resulting risk-scale
   `effect_standard_deviation`), `effect_standard_deviation` for continuous outcomes, and explicit
-  `"comonotonic"`, `"independent"` or `"countermonotonic"` joint coupling between each patient's
-  two potential outcomes.
+  `"comonotonic"`, `"independent"` or `"countermonotonic"` coupling between each patient's two
+  potential outcomes. Callers must choose a coupling.
 - `SampledWeights` draws the weights of a sparse, correlated or distributed signal from the seed:
   sizes evenly between two bounds, with positive or random signs. Pass it as `weights=` to test
   recovery when generating features differ in importance. It also works with
@@ -51,18 +50,32 @@ direct scores change as noted under Fixed.
 ### Fixed
 
 - Feature columns, interactions, combined signals and direct outcome scores are now checked
-  before scaling by one shared precision rule (`pyplasmode._validation.check_standardizable`).
-  Inputs that cannot be standardised in float64 without losing differences between rows (such as
+  before scaling. Inputs that cannot be standardised reliably in float64 (such as
   values near `1.0` separated by `1 ULP`, `±1e-200`, `±1e200`, subnormal weights like `5e-324`,
-  constant-up-to-roundoff products, or collinear-cancelling weights) now raise `ValueError` or
-  `CalibrationError` naming the column or score and advising the caller to subtract a constant or
-  rescale, rather than returning distorted probabilities or miscalibrated moments.
+  or products that are constant up to rounding) now raise `ValueError` or `CalibrationError`
+  with guidance specific to the column or score. Temporal errors identify the period.
+- Opposing weights on collinear features can leave a score dominated by rounding. The check
+  rejects a weighted score whose standard deviation is at most `1e-12` times the sum of the
+  absolute weights. Milder cancellation can pass and still affect the standardised score.
+- A threshold interaction counts a row only when both standardised features are above the
+  cutoff. Values equal to the cutoff up to floating-point rounding now count as ties. For
+  example, the following flags 34 rows in 1.3.0 and flagged 67 in 1.2.1.
+
+  ```python
+  import numpy as np
+  import pyplasmode as ppm
+
+  x = np.column_stack([np.tile([0.3, 0.4, 0.5], 100), np.repeat([1.0, 2.0, 3.0], 100)])
+  truth = ppm.InteractionTruth(("lab", "grade"), operation="threshold")
+  signal = ppm.materialize_truth(truth, ppm.Population(x, ("lab", "grade")), seed=0).signal
+  print((signal > signal.min()).sum())  # 34
+  ```
+
 - Non-constant columns and scores with large constant offsets that retain precision (such as
   `9,999` values at `20,000` and one at `20,001`) now subtract their first value before
-  standardising only when naive mean subtraction loses centring accuracy (`|mean(z)| > 1e-12`),
-  while ordinary well-conditioned inputs keep the exact previous standardisation. Gaussian
-  calibration also raises `CalibrationError` when an extreme target mean prevents representing
-  the requested standard deviation in float64.
+  standardising when direct centring fails the standardisation check. Gaussian calibration
+  also raises `CalibrationError` when an extreme target mean prevents representing the requested
+  standard deviation in float64.
 - The front page said a single-metric evaluator returns a number; it returns a result object
   with the number in `value`.
 - The prose for `evaluate_panel` named the panel and the reference in the opposite order to the

@@ -59,3 +59,8 @@ def test_documented_workflow(page: str) -> None:
         assert namespace["region_result"].at_depth[0].weighted_edge_coverage == pytest.approx(0.6)
     elif page == "README":
         assert namespace["recovery"].at_depth[0].recall == 1.0
+        rates = namespace["temporal"].probabilities.reshape(2, 100).mean(axis=1)
+        assert rates == pytest.approx([0.15, 0.25])
+        assert namespace["study"].X.shape == (60, 2)
+        assert namespace["treated"].individual_effects.mean() == pytest.approx(-0.05)
+        assert namespace["paired_study"].outcome.treated.shape == (60,)

@@ -123,6 +123,50 @@ See also the [signal](https://bradsegal.github.io/PyPlasmode/truths/),
 [synthetic benchmark](https://bradsegal.github.io/PyPlasmode/benchmark-demo/) compares held-out
 AUC with top-20 recovery above chance for Cox, ridge and XGBoost.
 
+## Outcomes over time and under treatment
+
+Set a different event rate and odds ratio for each period, then draw repeated studies from the
+calibrated population. See the [temporal guide](https://bradsegal.github.io/PyPlasmode/temporal/).
+
+```python
+import numpy as np
+import pyplasmode as ppm
+
+pop = ppm.Population(np.random.default_rng(7).normal(size=(200, 2)), ("risk", "modifier"))
+risk = ppm.SparseTruth(features=("risk",))
+temporal = ppm.calibrate_temporal_population(
+    pop,
+    periods=("early",) * 100 + ("late",) * 100,
+    truth=risk,
+    period_specs=(
+        ppm.PeriodSpec("early", ppm.BinaryOutcome(0.15, odds_ratio=2.5)),
+        ppm.PeriodSpec("late", ppm.BinaryOutcome(0.25, odds_ratio=1.5)),
+    ),
+    seed=0,
+)
+study = ppm.draw_temporal_plasmode(temporal, sample_sizes={"early": 30, "late": 30}, seed=1)
+print(temporal.probabilities.reshape(2, 100).mean(axis=1))  # [0.15 0.25]
+```
+
+On the same feature table, set a five-percentage-point average risk reduction and let a separate
+feature modify the treatment log odds ratio. The coupling specifies how the two outcomes are
+drawn for each patient. See the [treatment guide](https://bradsegal.github.io/PyPlasmode/treatment-effects/).
+
+```python
+treated = ppm.calibrate_treatment_population(
+    pop,
+    truth=risk,
+    outcome=ppm.BinaryOutcome(0.2, odds_ratio=2.0),
+    treatment=ppm.TreatmentEffect(
+        average_effect=-0.05, effect_slope_per_sd=-0.6, coupling="comonotonic"
+    ),
+    effect_truth=ppm.SparseTruth(features=("modifier",)),
+    seed=0,
+)
+paired_study = ppm.draw_treatment_plasmode(treated, sample_size=60, seed=1)
+print(round(float(treated.individual_effects.mean()), 2))  # -0.05
+```
+
 ## Using it with a coding agent
 
 Use [`skills/pyplasmode`](https://github.com/BradSegal/PyPlasmode/tree/main/skills/pyplasmode) to
@@ -138,21 +182,20 @@ handling](https://bradsegal.github.io/PyPlasmode/privacy-and-limitations/).
 
 ## Citing
 
-If you use PyPlasmode, please cite the version you used. For version 1.2.1:
+If you use PyPlasmode, please cite the version you used. For version 1.3.0:
 
-> Segal B, Fieggen J, Simond G, Belgrave D, Clifton D, Clifton L. PyPlasmode (version 1.2.1).
-> Zenodo; 2026. <https://doi.org/10.5281/zenodo.24518249>
+> Segal B, Fieggen J, Simond G, Belgrave D, Clifton D, Clifton L. PyPlasmode (version 1.3.0).
+> Zenodo. <https://doi.org/10.5281/zenodo.24518248>
 
 ```bibtex
 @software{segal2026pyplasmode,
   author    = {Segal, Bradley and Fieggen, Joshua and Simond, Greg and Belgrave, Danielle and
                Clifton, David and Clifton, Lei},
   title     = {PyPlasmode},
-  version   = {1.2.1},
-  year      = {2026},
+  version   = {1.3.0},
   publisher = {Zenodo},
-  doi       = {10.5281/zenodo.24518249},
-  url       = {https://doi.org/10.5281/zenodo.24518249}
+  doi       = {10.5281/zenodo.24518248},
+  url       = {https://doi.org/10.5281/zenodo.24518248}
 }
 ```
 

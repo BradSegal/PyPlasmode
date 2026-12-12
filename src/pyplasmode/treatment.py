@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
-from typing import Literal, overload
+from dataclasses import dataclass, field, replace
+from typing import Literal, Never, overload
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -35,6 +35,17 @@ from pyplasmode.truth import MaterializedTruth, NullTruth, TruthSpec, materializ
 
 type PotentialOutcomeCoupling = Literal["comonotonic", "independent", "countermonotonic"]
 
+_COUPLING_GUIDANCE = (
+    "Choose a coupling for the two potential outcomes.\n"
+    "comonotonic: Both outcomes share the same draw given the features.\n"
+    "independent: Each outcome gets an independent draw given the features.\n"
+    "countermonotonic: The two draws have opposite ranks given the features."
+)
+
+
+def _require_coupling() -> Never:
+    raise OutcomeSpecificationError(_COUPLING_GUIDANCE)
+
 
 @dataclass(frozen=True, slots=True)
 class TreatmentEffect:
@@ -44,7 +55,7 @@ class TreatmentEffect:
     identify the joint distribution linking the two potential outcomes of one patient. The
     `coupling` setting states that untestable joint assumption explicitly:
 
-    - `"comonotonic"` (default): shared latent uniform or shared residual noise (conditional
+    - `"comonotonic"`: shared latent uniform or shared residual noise (conditional
       Fréchet upper bound given features). Conditional on features, residual ranks match across
       arms and each binary patient's realised direction follows the sign of their own `tau_i`;
       when treatment effects vary with features, population ranks across patients can still
@@ -60,8 +71,8 @@ class TreatmentEffect:
         average_effect: Target population mean of individual treatment effects
             `E[Y(1) - Y(0)]` (risk difference for binary outcomes; mean difference for continuous
             outcomes).
-        effect_log_odds: Signed slope of the treatment effect on the log-odds scale per standard
-            deviation of the effect-modifier signal (binary outcomes only). Positive values raise
+        effect_slope_per_sd: Change in the treatment log odds ratio per standard deviation
+            of the effect-modifier signal (binary outcomes only). Positive values raise
             `logit(p1) - logit(p0)` as the modifier increases and negative values lower it; at
             equal baseline risk this sets the risk-difference ordering, while baseline risk
             scaling can still reverse `p1 - p0` ordering when the modifier correlates with `p0`.
@@ -71,33 +82,31 @@ class TreatmentEffect:
         effect_standard_deviation: Target population standard deviation of individual treatment
             effects `SD(E[Y(1) - Y(0) | X])`, finite and non-negative (continuous outcomes only).
             Defaults to `0.0` when omitted.
-        coupling: Joint assumption linking `(Y_i(0), Y_i(1))` for the same patient.
+        coupling: Required joint assumption linking `(Y_i(0), Y_i(1))` for the same patient.
     """
 
     average_effect: float
-    effect_log_odds: float | None = None
+    effect_slope_per_sd: float | None = None
     effect_standard_deviation: float | None = None
-    coupling: PotentialOutcomeCoupling = "comonotonic"
+    coupling: PotentialOutcomeCoupling = field(default_factory=_require_coupling)
 
     def __post_init__(self) -> None:
         if not np.isfinite(self.average_effect):
             raise OutcomeSpecificationError("average_effect must be finite")
-        if self.effect_log_odds is not None and self.effect_standard_deviation is not None:
+        if self.effect_slope_per_sd is not None and self.effect_standard_deviation is not None:
             raise OutcomeSpecificationError(
-                "specify at most one of effect_log_odds or effect_standard_deviation"
+                "specify at most one of effect_slope_per_sd or effect_standard_deviation"
             )
-        if self.effect_log_odds is not None and not np.isfinite(self.effect_log_odds):
-            raise OutcomeSpecificationError("effect_log_odds must be finite")
+        if self.effect_slope_per_sd is not None and not np.isfinite(self.effect_slope_per_sd):
+            raise OutcomeSpecificationError("effect_slope_per_sd must be finite")
         if self.effect_standard_deviation is not None and (
             not np.isfinite(self.effect_standard_deviation) or self.effect_standard_deviation < 0.0
         ):
             raise OutcomeSpecificationError(
                 "effect_standard_deviation must be finite and non-negative"
             )
-        if self.coupling not in {"comonotonic", "independent", "countermonotonic"}:
-            raise OutcomeSpecificationError(
-                "coupling must be comonotonic, independent or countermonotonic"
-            )
+        if self.coupling not in ("comonotonic", "independent", "countermonotonic"):
+            _require_coupling()
 
 
 @dataclass(frozen=True, slots=True)
@@ -368,12 +377,15 @@ def _calibrate_binary_potential_outcomes(
     if treatment.effect_standard_deviation is not None:
         raise OutcomeSpecificationError(
             "effect_standard_deviation is only supported for ContinuousOutcome; "
-            "use effect_log_odds for BinaryOutcome"
+            "use effect_slope_per_sd for BinaryOutcome"
         )
-    beta_effect = 0.0 if treatment.effect_log_odds is None else float(treatment.effect_log_odds)
+    beta_effect = (
+        0.0 if treatment.effect_slope_per_sd is None else float(treatment.effect_slope_per_sd)
+    )
     if np.ptp(z_effect) == 0.0 and beta_effect != 0.0:
         raise OutcomeSpecificationError(
-            "a constant effect signal cannot carry a non-zero effect_log_odds"
+            "A non-zero effect_slope_per_sd needs a varying effect signal. "
+            "Supply a varying effect modifier or set effect_slope_per_sd to zero."
         )
 
     baseline = calibrate_outcome(outcome, signal)
@@ -409,7 +421,7 @@ def _calibrate_binary_potential_outcomes(
         if not np.isfinite(offset).all():
             raise CalibrationError(
                 f"average_effect {treatment.average_effect:g} is unattainable at "
-                f"effect_log_odds {beta_effect:g}; attainable range is "
+                f"effect_slope_per_sd {beta_effect:g}; attainable range is "
                 f"({min_effect:g}, {max_effect:g}) for finite log-odds"
             )
         try:
@@ -417,7 +429,7 @@ def _calibrate_binary_potential_outcomes(
         except CalibrationError as error:
             raise CalibrationError(
                 f"average_effect {treatment.average_effect:g} is unattainable at "
-                f"effect_log_odds {beta_effect:g}; attainable range is "
+                f"effect_slope_per_sd {beta_effect:g}; attainable range is "
                 f"({min_effect:g}, {max_effect:g})"
             ) from error
         p1 = expit(gamma0 + offset)
@@ -427,7 +439,7 @@ def _calibrate_binary_potential_outcomes(
     if not np.isclose(actual_average, float(treatment.average_effect), rtol=1e-8, atol=1e-10):
         raise CalibrationError(
             f"average_effect {treatment.average_effect:g} could not be attained accurately at "
-            f"effect_log_odds {beta_effect:g} (got {actual_average:g}; attainable range "
+            f"effect_slope_per_sd {beta_effect:g} (got {actual_average:g}; attainable range "
             f"({min_effect:g}, {max_effect:g}))"
         )
     realized_sd = float(np.std(tau))
@@ -436,7 +448,7 @@ def _calibrate_binary_potential_outcomes(
         ("baseline_intercept", raw_intercept),
         ("baseline_signal_coefficient", raw_beta0),
         ("treated_intercept_shift", gamma0),
-        ("effect_log_odds", beta_effect),
+        ("effect_slope_per_sd", beta_effect),
     ]
     with np.errstate(over="ignore", under="ignore"):
         odds_ratio = float(np.exp(beta_effect))
@@ -479,9 +491,9 @@ def _calibrate_continuous_potential_outcomes(
     signal: NDArray[np.float64],
     z_effect: NDArray[np.float64],
 ) -> ContinuousPotentialOutcomesLaw:
-    if treatment.effect_log_odds is not None:
+    if treatment.effect_slope_per_sd is not None:
         raise OutcomeSpecificationError(
-            "effect_log_odds is only supported for BinaryOutcome; "
+            "effect_slope_per_sd is only supported for BinaryOutcome; "
             "use effect_standard_deviation for ContinuousOutcome"
         )
     effect_sd = (
@@ -491,7 +503,8 @@ def _calibrate_continuous_potential_outcomes(
     )
     if np.ptp(z_effect) == 0.0 and effect_sd > 0.0:
         raise OutcomeSpecificationError(
-            "a constant effect signal cannot vary continuous treatment effects"
+            "A positive effect_standard_deviation needs a varying effect signal. "
+            "Supply a varying effect modifier or set effect_standard_deviation to zero."
         )
     baseline = calibrate_outcome(outcome, signal)
     assert isinstance(baseline, ContinuousOutcomeLaw)

@@ -55,7 +55,9 @@ def test_continuous_treatment_effects_match_ols_interaction_reference_and_coupli
         truth=ppm.SparseTruth(features=("A",)),
         effect_truth=ppm.SparseTruth(features=("C",)),
         outcome=outcome_spec,
-        treatment=ppm.TreatmentEffect(average_effect=-6.0, effect_standard_deviation=4.0),
+        treatment=ppm.TreatmentEffect(
+            average_effect=-6.0, effect_standard_deviation=4.0, coupling="comonotonic"
+        ),
         seed=3,
     )
     study = ppm.draw_treatment_plasmode(
@@ -92,7 +94,7 @@ def test_binary_treatment_effects_match_logit_reference_and_frechet_couplings() 
             outcome=outcome_spec,
             treatment=ppm.TreatmentEffect(
                 average_effect=-0.08,
-                effect_log_odds=0.8,
+                effect_slope_per_sd=0.8,
                 coupling=coupling,
             ),
             seed=7,
@@ -122,7 +124,9 @@ def test_binary_treatment_effects_match_logit_reference_and_frechet_couplings() 
         truth=ppm.SparseTruth(features=("A",)),
         effect_truth=ppm.SparseTruth(features=("C",)),
         outcome=outcome_spec,
-        treatment=ppm.TreatmentEffect(average_effect=-0.08, effect_log_odds=-0.8),
+        treatment=ppm.TreatmentEffect(
+            average_effect=-0.08, effect_slope_per_sd=-0.8, coupling="comonotonic"
+        ),
         seed=7,
     )
     study = ppm.draw_treatment_plasmode(
@@ -150,7 +154,7 @@ def test_binary_treatment_effects_match_logit_reference_and_frechet_couplings() 
         float(calibrated.calibration["treated_intercept_shift"]), abs=0.08
     )
     assert fitted.params[3] == pytest.approx(
-        float(calibrated.calibration["effect_log_odds"]), abs=0.08
+        float(calibrated.calibration["effect_slope_per_sd"]), abs=0.08
     )
 
 
@@ -162,7 +166,9 @@ def test_zero_ate_with_heterogeneity_recovers_zero_average_and_nonzero_modifier(
         truth=ppm.SparseTruth(features=("A",)),
         effect_truth=ppm.SparseTruth(features=("C",)),
         outcome=ppm.BinaryOutcome(probability=0.35, odds_ratio=1.5),
-        treatment=ppm.TreatmentEffect(average_effect=0.0, effect_log_odds=0.9),
+        treatment=ppm.TreatmentEffect(
+            average_effect=0.0, effect_slope_per_sd=0.9, coupling="comonotonic"
+        ),
         seed=1,
     )
     study = ppm.draw_treatment_plasmode(
@@ -183,7 +189,7 @@ def test_zero_ate_with_heterogeneity_recovers_zero_average_and_nonzero_modifier(
         effect_truth=ppm.SparseTruth(features=("C",)),
         outcome=ppm.BinaryOutcome(probability=0.35, odds_ratio=1.5),
         treatment=ppm.TreatmentEffect(
-            average_effect=0.0, effect_log_odds=0.0, coupling="independent"
+            average_effect=0.0, effect_slope_per_sd=0.0, coupling="independent"
         ),
         seed=1,
     )

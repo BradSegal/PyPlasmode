@@ -265,7 +265,7 @@ def test_temporal_contracts_reject_invalid_specs_and_transport_violations() -> N
             ),
             seed=0,
         )
-    with pytest.raises(ppm.OutcomeSpecificationError, match="scalar exposure"):
+    with pytest.raises(ppm.OutcomeSpecificationError, match=r"Period '2024'.*scalar exposure"):
         ppm.calibrate_temporal_population(
             population,
             periods=periods,
@@ -288,6 +288,18 @@ def test_temporal_contracts_reject_invalid_specs_and_transport_violations() -> N
             period_specs=(
                 ppm.PeriodSpec("2023", outcome=ppm.BinaryOutcome(0.2, odds_ratio=2.0)),
                 ppm.PeriodSpec("2024"),
+            ),
+            seed=0,
+        )
+    constant_late = ppm.Population(np.array([[-1.0], [1.0], [2.0], [2.0]]), ("x",))
+    with pytest.raises(ValueError, match=r"Period 'late'.*truth features are constant"):
+        ppm.calibrate_temporal_population(
+            constant_late,
+            periods=("early", "early", "late", "late"),
+            truth=ppm.SparseTruth(features=("x",)),
+            period_specs=(
+                ppm.PeriodSpec("early", ppm.BinaryOutcome(0.2, odds_ratio=2.0)),
+                ppm.PeriodSpec("late", ppm.BinaryOutcome(0.3, odds_ratio=2.0)),
             ),
             seed=0,
         )
@@ -491,7 +503,7 @@ def test_gaussian_transport_accepts_integer_mean_and_recomputes_period_variance_
 @pytest.mark.parametrize("extreme", [1e155, 1e308])
 def test_gaussian_transport_refuses_overflowing_variance_and_infinite_means(extreme: float) -> None:
     population = ppm.Population(np.array([[-1.0], [1.0], [-extreme], [extreme]]), ("x",))
-    with pytest.raises(ppm.CalibrationError, match="not finite"):
+    with pytest.raises(ppm.CalibrationError, match=r"Period 'B'.*not finite"):
         ppm.calibrate_temporal_population(
             population,
             periods=("A", "A", "B", "B"),

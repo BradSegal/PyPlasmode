@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Literal
 
 import numpy as np
@@ -372,6 +373,16 @@ class _ColumnStats:
         )
 
 
+def _feature_precision_hint(values: NDArray[np.float64]) -> str:
+    low, high = float(values.min()), float(values.max())
+    # Approximate Unix timestamps from 1980 through 2100 in s, ms, µs or ns.
+    if any(315e6 * unit <= low <= high <= 4.134e9 * unit for unit in (1, 1e3, 1e6, 1e9)):
+        return (
+            "If these are Unix timestamps, subtract a start date first, before float64 conversion."
+        )
+    return "Subtract a reference value or rescale the feature before converting to float64."
+
+
 def _completed_standardized_stats(
     population: Population, *, required_features: tuple[str, ...] = ()
 ) -> tuple[NDArray[np.float64], _ColumnStats]:
@@ -384,7 +395,10 @@ def _completed_standardized_stats(
         feature for feature, missing in zip(required_features, all_missing, strict=False) if missing
     )
     if unavailable:
-        raise ValueError(f"truth features are entirely missing: {unavailable}")
+        raise ValueError(
+            f"truth features are entirely missing: {unavailable}. "
+            "Supply observed values or choose other features."
+        )
     medians = np.zeros(matrix.shape[1], dtype=np.float64)
     observed = ~all_missing
     medians[observed] = np.nanmedian(matrix[:, observed], axis=0)
@@ -395,10 +409,16 @@ def _completed_standardized_stats(
         feature for feature, const in zip(required_features, is_constant, strict=False) if const
     )
     if constants:
-        raise ValueError(f"truth features are constant: {constants}")
+        raise ValueError(
+            f"truth features are constant: {constants}. Choose features that vary across rows."
+        )
     for index, feature in enumerate(column_names):
         if not is_constant[index]:
-            check_standardizable(matrix[:, index], name=f"feature {feature!r}")
+            check_standardizable(
+                matrix[:, index],
+                name=f"feature {feature!r}",
+                precision_hint=_feature_precision_hint,
+            )
     with np.errstate(over="ignore", under="ignore", invalid="ignore"):
         means = np.asarray(np.mean(matrix, axis=0), dtype=np.float64)
         scales = np.asarray(np.std(matrix, axis=0), dtype=np.float64)
@@ -408,7 +428,9 @@ def _completed_standardized_stats(
     for index, feature in enumerate(column_names):
         if not is_constant[index] and not standardized_ok(standardized[:, index]):
             standardized[:, index], origins[index], means[index], scales[index] = standardize_1d(
-                matrix[:, index], name=f"feature {feature!r}"
+                matrix[:, index],
+                name=f"feature {feature!r}",
+                precision_hint=_feature_precision_hint,
             )
     return standardized, _ColumnStats(medians, origins, means, scales)
 
@@ -426,11 +448,45 @@ def _standardize_signal(
     *,
     name: str = "truth signal",
     reference_scale: float = 0.0,
+    precision_hint: Callable[[NDArray[np.float64]], str] | None = None,
 ) -> tuple[NDArray[np.float64], float, float, float]:
-    z, origin, center, scale = standardize_1d(signal, name=name, reference_scale=reference_scale)
+    z, origin, center, scale = standardize_1d(
+        signal, name=name, reference_scale=reference_scale, precision_hint=precision_hint
+    )
     if scale <= 0.0:
-        raise ValueError("a non-null truth signal must be nonconstant")
+        hint = (
+            "Choose a signal that varies across rows."
+            if precision_hint is None
+            else precision_hint(signal)
+        )
+        raise ValueError(f"{name} must be nonconstant. {hint}")
     return z, origin, center, scale
+
+
+def _weighted_precision_hint(raw: NDArray[np.float64]) -> str:
+    if np.max(np.abs(raw)) < np.finfo(np.float64).tiny:
+        return "Check for weights that cancel or use larger weights if they are tiny."
+    return "Use weights of a different magnitude or choose features and weights that do not cancel."
+
+
+def _interaction_precision_hint(
+    raw: NDArray[np.float64],
+    *,
+    operation: Literal["product", "threshold"],
+    standardized: NDArray[np.float64],
+) -> str:
+    if operation == "threshold":
+        if raw[0] == 0.0:
+            return "No row has both features above the cutoff. Lower the cutoff or change features."
+        return "Every row has both features above the cutoff. Raise the cutoff or change features."
+    nonzero = np.abs(standardized) > RELATIVE_TOLERANCE * np.max(np.abs(standardized), axis=0)
+    if not np.any(nonzero[:, 0] & nonzero[:, 1]):
+        return (
+            "The product is constant up to rounding. "
+            "The features never occur together with non-zero standardised values in the same row. "
+            "Choose features whose standardised values overlap."
+        )
+    return "The product is constant up to rounding. Choose features whose product varies by row."
 
 
 def _weighted_signal(
@@ -613,7 +669,9 @@ def _materialize_with_transform(
             col_stats = col_stats.select(selected)
         weights = _resolve_weights(truth.weights, len(features), seed)
         raw, ref_scale = _weighted_signal(standardized, weights, selected)
-        signal, sig_origin, sig_center, scale = _standardize_signal(raw, reference_scale=ref_scale)
+        signal, sig_origin, sig_center, scale = _standardize_signal(
+            raw, reference_scale=ref_scale, precision_hint=_weighted_precision_hint
+        )
         feature_weights = tuple(
             FeatureWeight(feature, float(weight))
             for feature, weight in zip(features, weights, strict=True)
@@ -691,7 +749,9 @@ def _materialize_with_transform(
         raw, ref_scale = _evaluate_raw_score(
             "correlated", standardized, weights=weights, group_member_indices=member_indices
         )
-        signal, sig_origin, sig_center, scale = _standardize_signal(raw, reference_scale=ref_scale)
+        signal, sig_origin, sig_center, scale = _standardize_signal(
+            raw, reference_scale=ref_scale, precision_hint=_weighted_precision_hint
+        )
         recovery_groups = tuple(
             RecoveryGroup(group.name, sentinels[index] if sentinels else None, group.members)
             for index, group in enumerate(groups)
@@ -726,7 +786,9 @@ def _materialize_with_transform(
         if len(weights) != len(feature_set.members):
             raise ValueError("module weights require one value per set member")
         raw, ref_scale = _weighted_signal(standardized, weights)
-        signal, sig_origin, sig_center, scale = _standardize_signal(raw, reference_scale=ref_scale)
+        signal, sig_origin, sig_center, scale = _standardize_signal(
+            raw, reference_scale=ref_scale, precision_hint=_weighted_precision_hint
+        )
         return _truth_pair(
             population,
             signal,
@@ -757,7 +819,12 @@ def _materialize_with_transform(
             interaction_threshold=truth.threshold,
         )
         signal, sig_origin, sig_center, scale = _standardize_signal(
-            raw, name="interaction signal", reference_scale=ref_scale
+            raw,
+            name="interaction signal",
+            reference_scale=ref_scale,
+            precision_hint=partial(
+                _interaction_precision_hint, operation=truth.operation, standardized=standardized
+            ),
         )
         return _truth_pair(
             population,

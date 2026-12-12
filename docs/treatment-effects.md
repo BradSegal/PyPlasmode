@@ -14,10 +14,10 @@ a `TreatmentEffect`:
 - **`average_effect`**: the population mean of individual treatment effects
   `mean(E[Y(1) - Y(0) | X])`, in probability units for binary outcomes (risk difference) or outcome
   units for continuous outcomes.
-- **`effect_log_odds`** (binary only): the signed slope of the treatment effect on the log-odds
-  scale (`logit(p1) - logit(p0) = gamma0 + effect_log_odds * z_effect`), per standard deviation of
-  `effect_truth`. Positive values raise treatment log-odds as `effect_truth` rises and negative
-  values lower it; at equal baseline risk the sign states who benefits more on the risk scale,
+- **`effect_slope_per_sd`** (binary only): the change in the treatment log odds ratio per standard
+  deviation of `effect_truth` (`logit(p1) - logit(p0) = gamma0 + effect_slope_per_sd * z_effect`).
+  Positive values raise the log odds ratio as `effect_truth` rises and negative values lower it.
+  At equal baseline risk the sign states who benefits more on the risk scale,
   whereas when `effect_truth` varies with baseline risk `p0`, baseline risk scaling can still move
   the risk difference `p1 - p0` in the opposite direction at small slopes. Omitting it defaults to
   `0.0` (a constant treatment odds ratio). The resulting spread on the risk scale is reported in
@@ -25,7 +25,7 @@ a `TreatmentEffect`:
 - **`effect_standard_deviation`** (continuous only): the target population standard deviation
   (zero or positive) of the individual conditional effects `tau_i = E[Y_i(1) - Y_i(0) | X_i]`.
   Omitting it defaults to `0.0`.
-- **`coupling`**: the explicit joint assumption linking `Y_i(0)` and `Y_i(1)` for the same patient
+- **`coupling`**: the required joint assumption linking `Y_i(0)` and `Y_i(1)` for the same patient
   ([Joint assumption linking both outcomes](#joint-assumption-linking-both-outcomes)).
 
 `calibrate_treatment_population` materialises both `truth` and `effect_truth` (defaulting to
@@ -47,7 +47,7 @@ binary_law = ppm.calibrate_treatment_population(
     outcome=ppm.BinaryOutcome(probability=0.20, odds_ratio=2.0),
     treatment=ppm.TreatmentEffect(
         average_effect=-0.05,
-        effect_log_odds=-0.6,
+        effect_slope_per_sd=-0.6,
         coupling="comonotonic",
     ),
     seed=0,
@@ -111,7 +111,7 @@ PyPlasmode therefore requires this assumption to be explicit through `TreatmentE
 
 | `coupling` | Binary draw (`u0, u1 ~ Uniform(0, 1)`) | Continuous draw (`e0, e1 ~ Normal(0, residual_sd²)`) | Implication |
 | --- | --- | --- | --- |
-| `"comonotonic"` (default) | `Y(0) = (u0 < p0)`, `Y(1) = (u0 < p1)` | `e1 = e0` | Conditional Fréchet upper bound given `X`: shared residual ranks within features; `Y(1) - Y(0) = tau` for continuous outcomes, and for each binary patient `Y(1) <= Y(0)` when `tau <= 0` and `Y(1) >= Y(0)` when `tau >= 0` (`Y(1) = Y(0)` when `tau = 0`). When `tau` varies with features, population ranks across patients can still reverse and effects can take opposite signs. |
+| `"comonotonic"` | `Y(0) = (u0 < p0)`, `Y(1) = (u0 < p1)` | `e1 = e0` | Conditional Fréchet upper bound given `X`: shared residual ranks within features; `Y(1) - Y(0) = tau` for continuous outcomes, and for each binary patient `Y(1) <= Y(0)` when `tau <= 0` and `Y(1) >= Y(0)` when `tau >= 0` (`Y(1) = Y(0)` when `tau = 0`). When `tau` varies with features, population ranks across patients can still reverse and effects can take opposite signs. |
 | `"independent"` | Independent `u0` and `u1` | Independent `e0` and `e1` | Conditional independence `Y(0) ⊥ Y(1) | X`; no shared unobserved frailty beyond `X`. |
 | `"countermonotonic"` | `Y(0) = (u0 < p0)`, `Y(1) = (u0 >= 1 - p1)` | `e1 = -e0` | Conditional Fréchet lower bound given `X`; maximally opposed individual realisations. |
 
@@ -135,15 +135,15 @@ standardised effect-modifier score (`effect_truth.signal`, or zeros when null).
   baseline log-odds `eta0_i` (`intercept + signal_coefficient * z0_i` for logistic baselines, or
   `logit(p0_i)` for `risk_ratio` and `risk_difference` baselines, which require every `p0_i`
   inside `(0, 1)`). Treated probabilities follow
-  `p1_i = expit(eta0_i + gamma0 + effect_log_odds * z_effect_i)` in `[0, 1]`: mathematically inside
+  `p1_i = expit(eta0_i + gamma0 + effect_slope_per_sd * z_effect_i)` in `[0, 1]`: mathematically inside
   `(0, 1)`, though extreme log-odds—such as a rare indicator scaled to unit standard deviation—can
-  round `p0_i` or `p1_i` to `0.0` or `1.0` in float64. For the supplied `effect_log_odds`,
+  round `p0_i` or `p1_i` to `0.0` or `1.0` in float64. For the supplied `effect_slope_per_sd`,
   calibration solves the unique shift `gamma0` so `mean(p1 - p0) = average_effect`; if
   `average_effect` lies outside the attainable range `(-probability, 1 - probability)` or cannot
   be reached numerically at that slope, calibration raises `CalibrationError` stating the
   attainable range. The resulting spread `std(p1 - p0)` on the risk scale is reported in
   `effect_standard_deviation` and `calibration["effect_standard_deviation"]`. Because
-  `effect_log_odds` acts on the treatment log-odds (`logit(p1) - logit(p0)`), its sign states the
+  `effect_slope_per_sd` acts on the treatment log-odds (`logit(p1) - logit(p0)`), its sign states the
   direction of modification at fixed baseline risk; when `z_effect` correlates with baseline risk
   `p0`, baseline risk scaling can still cause the absolute risk difference `p1 - p0` to move in
   the opposite direction at small slopes.

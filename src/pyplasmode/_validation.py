@@ -1,5 +1,6 @@
 """Check integer settings, row indices and feature identifiers."""
 
+from collections.abc import Callable
 from numbers import Integral
 
 import numpy as np
@@ -33,11 +34,18 @@ _MIN_STANDARDIZED_STD = 1e-150
 RELATIVE_TOLERANCE = 1e-12
 
 
-def _precision_error(name: str, error_type: type[Exception]) -> Exception:
-    return error_type(
-        f"{name} cannot be standardised without losing precision; "
-        "subtract a constant or rescale it (for timestamps, subtract a start date first)"
+def _precision_error(
+    values: NDArray[np.float64],
+    name: str,
+    error_type: type[Exception],
+    precision_hint: Callable[[NDArray[np.float64]], str] | None,
+) -> Exception:
+    hint = (
+        "Subtract a constant or rescale the input before converting to float64."
+        if precision_hint is None
+        else precision_hint(values)
     )
+    return error_type(f"{name} cannot be standardised without losing precision. {hint}")
 
 
 def standardized_ok(
@@ -58,6 +66,7 @@ def check_standardizable(
     name: str,
     error_type: type[Exception] = ValueError,
     reference_scale: float = 0.0,
+    precision_hint: Callable[[NDArray[np.float64]], str] | None = None,
 ) -> tuple[NDArray[np.float64], float]:
     """Refuse a non-constant 1D vector that loses precision under float64 standardisation."""
     with np.errstate(over="ignore", under="ignore", invalid="ignore"):
@@ -71,7 +80,7 @@ def check_standardizable(
         or spread < _MIN_STANDARDIZED_STD
         or spread <= RELATIVE_TOLERANCE * peak
     ):
-        raise _precision_error(name, error_type)
+        raise _precision_error(values, name, error_type, precision_hint)
     return shifted, spread
 
 
@@ -81,6 +90,7 @@ def standardize_1d(
     name: str,
     error_type: type[Exception] = ValueError,
     reference_scale: float = 0.0,
+    precision_hint: Callable[[NDArray[np.float64]], str] | None = None,
 ) -> tuple[NDArray[np.float64], float, float, float]:
     """Standardise a finite 1D array, returning `(z, origin, center, scale)`."""
     array = np.asarray(values, dtype=np.float64)
@@ -89,7 +99,11 @@ def standardize_1d(
     if np.all(array == array[0]):
         return np.zeros_like(array), 0.0, float(array[0]), 0.0
     shifted, spread = check_standardizable(
-        array, name=name, error_type=error_type, reference_scale=reference_scale
+        array,
+        name=name,
+        error_type=error_type,
+        reference_scale=reference_scale,
+        precision_hint=precision_hint,
     )
     with np.errstate(over="ignore", under="ignore", invalid="ignore"):
         mean, scale = float(np.mean(array)), float(np.std(array))
@@ -100,5 +114,5 @@ def standardize_1d(
         origin, center = float(array[0]), float(np.mean(shifted))
         z = (shifted - center) / spread
     if not standardized_ok(z, atol=1e-10, rtol=1e-8):
-        raise _precision_error(name, error_type)
+        raise _precision_error(array, name, error_type, precision_hint)
     return z, origin, center, spread

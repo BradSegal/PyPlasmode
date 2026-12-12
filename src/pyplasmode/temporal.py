@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 import numpy as np
@@ -15,6 +16,7 @@ from pyplasmode.outcomes import (
     BinaryGeneratedOutcome,
     BinaryOutcome,
     BinaryOutcomeLaw,
+    CalibrationError,
     CalibrationResult,
     ContinuousGeneratedOutcome,
     ContinuousOutcome,
@@ -30,6 +32,7 @@ from pyplasmode.outcomes import (
     OutcomeSpec,
     OutcomeSpecificationError,
     ParameterValue,
+    RealizationError,
     SurvivalGeneratedOutcome,
     SurvivalOutcomeLaw,
     TimeToEventOutcome,
@@ -140,7 +143,7 @@ class PeriodSpec:
         identities((self.period,), "period")
         if self.truth is not None and self.outcome is None:
             raise OutcomeSpecificationError(
-                "PeriodSpec with a period-specific truth must also specify an outcome"
+                f"Period {self.period!r} with a period-specific truth must also specify an outcome"
             )
 
 
@@ -378,25 +381,48 @@ class TemporalPlasmode:
         return dict(self.calibrations)
 
 
+@contextmanager
+def _period_errors(period: str) -> Iterator[None]:
+    try:
+        yield
+    except (ValueError, TypeError, CalibrationError, RealizationError) as error:
+        if type(error) in (
+            ValueError,
+            TypeError,
+            OutcomeSpecificationError,
+            CalibrationError,
+            RealizationError,
+        ):
+            raise type(error)(f"Period {period!r}: {error}") from error
+        error.add_note(f"Period {period!r}")
+        raise
+
+
 def _validate_period_outcomes(specs: tuple[PeriodSpec, ...]) -> None:
     if not specs:
         raise ValueError("period_specs must contain at least one PeriodSpec")
     identities(tuple(spec.period for spec in specs), "period_specs")
     if specs[0].outcome is None:
-        raise OutcomeSpecificationError("the first PeriodSpec must specify an outcome")
+        raise OutcomeSpecificationError(
+            f"Period {specs[0].period!r} is the first PeriodSpec and must specify an outcome"
+        )
     first_outcome = specs[0].outcome
     outcome_type = type(first_outcome)
     if not isinstance(
         first_outcome,
         (BinaryOutcome, ContinuousOutcome, CountOutcome, OrdinalOutcome, TimeToEventOutcome),
     ):
-        raise TypeError(f"unsupported outcome specification: {outcome_type.__name__}")
+        raise TypeError(
+            f"Period {specs[0].period!r} has an unsupported outcome specification: "
+            f"{outcome_type.__name__}"
+        )
     for spec in specs[1:]:
         if spec.outcome is None:
             continue
         if not isinstance(spec.outcome, outcome_type):
             raise OutcomeSpecificationError(
-                "all periods in a temporal law must share one outcome family"
+                f"Period {spec.period!r} has a different outcome family from {specs[0].period!r}. "
+                "Use one outcome family for all periods."
             )
         if (
             isinstance(first_outcome, OrdinalOutcome)
@@ -404,7 +430,9 @@ def _validate_period_outcomes(specs: tuple[PeriodSpec, ...]) -> None:
             and spec.outcome.categories != first_outcome.categories
         ):
             raise OutcomeSpecificationError(
-                "ordinal temporal periods must share identical categories"
+                f"Period {spec.period!r} has different ordinal categories "
+                f"from {specs[0].period!r}. "
+                "Use identical categories in all periods."
             )
 
 
@@ -461,13 +489,14 @@ def calibrate_temporal_population(
 
     seeds = np.random.SeedSequence(seed).spawn(len(specs) + 1)
     first_indices = np.flatnonzero(period_array == specs[0].period).astype(np.int64)
-    first_population = Population(population.X[first_indices], population.feature_ids)
-    frozen_baseline_truth = _freeze_truth_spec(
-        truth,
-        first_population,
-        seed=int(seeds[0].generate_state(1, dtype=np.uint32)[0]),
-        feature_sets=feature_sets,
-    )
+    with _period_errors(specs[0].period):
+        first_population = Population(population.X[first_indices], population.feature_ids)
+        frozen_baseline_truth = _freeze_truth_spec(
+            truth,
+            first_population,
+            seed=int(seeds[0].generate_state(1, dtype=np.uint32)[0]),
+            feature_sets=feature_sets,
+        )
 
     calibrated_periods: list[CalibratedPeriod] = []
     combined_signal = np.empty(population.sample_count, dtype=np.float64)
@@ -476,29 +505,30 @@ def calibrate_temporal_population(
 
     for spec, period_seed_seq in zip(specs, seeds[1:], strict=True):
         row_indices = np.flatnonzero(period_array == spec.period).astype(np.int64)
-        period_population = Population(population.X[row_indices], population.feature_ids)
-        if spec.outcome is None:
-            if previous_law is None:
-                raise RuntimeError("previous period outcome law is missing")
-            if previous_transform is None:
-                raise ValueError(
-                    "transporting an outcome law across periods requires a built-in truth"
+        with _period_errors(spec.period):
+            period_population = Population(population.X[row_indices], population.feature_ids)
+            if spec.outcome is None:
+                if previous_law is None:
+                    raise RuntimeError("previous period outcome law is missing")
+                if previous_transform is None:
+                    raise ValueError(
+                        "transporting an outcome law across periods requires a built-in truth"
+                    )
+                period_truth = _apply_truth_transform(previous_transform, period_population)
+                period_law = _transport_outcome_law(previous_law, period_truth.signal)
+                transported = True
+            else:
+                active_truth = frozen_baseline_truth if spec.truth is None else spec.truth
+                period_truth, current_transform = _materialize_with_transform(
+                    active_truth,
+                    period_population,
+                    seed=int(period_seed_seq.generate_state(1, dtype=np.uint32)[0]),
+                    feature_sets=feature_sets,
                 )
-            period_truth = _apply_truth_transform(previous_transform, period_population)
-            period_law = _transport_outcome_law(previous_law, period_truth.signal)
-            transported = True
-        else:
-            active_truth = frozen_baseline_truth if spec.truth is None else spec.truth
-            period_truth, current_transform = _materialize_with_transform(
-                active_truth,
-                period_population,
-                seed=int(period_seed_seq.generate_state(1, dtype=np.uint32)[0]),
-                feature_sets=feature_sets,
-            )
-            period_law = calibrate_outcome(spec.outcome, period_truth.signal)
-            previous_transform = current_transform
-            previous_law = period_law
-            transported = False
+                period_law = calibrate_outcome(spec.outcome, period_truth.signal)
+                previous_transform = current_transform
+                previous_law = period_law
+                transported = False
         combined_signal[row_indices] = period_truth.signal
         calibrated_periods.append(
             CalibratedPeriod(spec.period, row_indices, period_truth, period_law, transported)
@@ -535,15 +565,15 @@ def _draw_combined_temporal_outcome(
     size = selected.size
     period_count = (("period_count", float(len(calibrated.periods))),)
     first_law = laws[0]
-    draws = [
-        (
-            positions,
-            item.outcome_law,
-            draw_outcome(item.outcome_law, rng, indices=local_index[selected[positions]]),
-        )
-        for item in calibrated.periods
-        if (positions := np.flatnonzero(drawn_periods == item.period)).size
-    ]
+    draws = []
+    for item in calibrated.periods:
+        positions = np.flatnonzero(drawn_periods == item.period)
+        if positions.size:
+            with _period_errors(item.period):
+                drawn = draw_outcome(
+                    item.outcome_law, rng, indices=local_index[selected[positions]]
+                )
+            draws.append((positions, item.outcome_law, drawn))
 
     if isinstance(first_law, BinaryOutcomeLaw):
         values = np.empty(size, dtype=np.int8)
@@ -676,12 +706,13 @@ def draw_temporal_plasmode(
                 calibrated.population.X[period_item.row_indices],
                 calibrated.feature_ids,
             )
-            sampled = sample_population(
-                period_pop,
-                count,
-                row_rng,
-                method=sampling_method,
-            )
+            with _period_errors(name):
+                sampled = sample_population(
+                    period_pop,
+                    count,
+                    row_rng,
+                    method=sampling_method,
+                )
             drawn_indices.append(period_item.row_indices[sampled.source_indices])
         selected = np.concatenate(drawn_indices).astype(np.int64)
         selected.setflags(write=False)
