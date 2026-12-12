@@ -30,16 +30,19 @@ def indices(values: ArrayLike, name: str) -> NDArray[np.int64]:
 
 
 _MIN_STANDARDIZED_STD = 1e-150
-_MIN_RELATIVE_STD = 1e-12
+RELATIVE_TOLERANCE = 1e-12
 
 
 def _precision_error(name: str, error_type: type[Exception]) -> Exception:
     return error_type(
-        f"{name} cannot be standardised without losing precision; subtract a constant or rescale it"
+        f"{name} cannot be standardised without losing precision; "
+        "subtract a constant or rescale it (for timestamps, subtract a start date first)"
     )
 
 
-def standardized_ok(values: NDArray[np.float64], atol: float = 1e-12, rtol: float = 1e-10) -> bool:
+def standardized_ok(
+    values: NDArray[np.float64], atol: float = RELATIVE_TOLERANCE, rtol: float = 1e-10
+) -> bool:
     """Return whether a 1D vector is finite with mean zero and unit standard deviation."""
     with np.errstate(over="ignore", under="ignore", invalid="ignore"):
         return bool(
@@ -66,7 +69,7 @@ def check_standardizable(
         or not np.isfinite(spread)
         or not np.isfinite(peak)
         or spread < _MIN_STANDARDIZED_STD
-        or spread <= _MIN_RELATIVE_STD * peak
+        or spread <= RELATIVE_TOLERANCE * peak
     ):
         raise _precision_error(name, error_type)
     return shifted, spread

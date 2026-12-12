@@ -10,6 +10,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from pyplasmode._validation import (
+    RELATIVE_TOLERANCE,
     check_standardizable,
     identities,
     integer,
@@ -263,7 +264,8 @@ class InteractionTruth:
         features: Two distinct feature IDs that form the joint selection target.
         operation: `"product"` multiplies values. `"threshold"` tests if both exceed the cutoff.
         threshold: Finite cutoff in feature standard deviations. With `"threshold"`, the indicator
-            is one when both standardised values exceed the cutoff and zero otherwise. The
+            is one when both standardised values exceed the cutoff and zero otherwise; values
+            within relative tolerance `1e-12` of `threshold` count as equal (not above). The
             indicator is then standardised to form the generating score. A constant indicator raises
             `ValueError` during generation.
     """
@@ -443,6 +445,39 @@ def _weighted_signal(
         raw = np.asarray(columns @ weights, dtype=np.float64)
         ref_scale = float(np.sum(np.abs(weights)))
     return raw, ref_scale
+
+
+def _evaluate_raw_score(
+    kind: TruthKind,
+    standardized: NDArray[np.float64],
+    *,
+    weights: NDArray[np.float64] | None = None,
+    indices: NDArray[np.int64] | None = None,
+    group_member_indices: tuple[tuple[int, ...], ...] = (),
+    interaction_operation: Literal["product", "threshold"] | None = None,
+    interaction_threshold: float = 0.0,
+) -> tuple[NDArray[np.float64], float]:
+    """Compute the unstandardised generating score and its precision reference scale."""
+    if kind == "interaction":
+        left, right = standardized[:, 0], standardized[:, 1]
+        if interaction_operation == "product":
+            with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+                raw = np.asarray(left * right, dtype=np.float64)
+                ref_scale = float(np.max(np.abs(left)) * np.max(np.abs(right)))
+            return raw, ref_scale
+        with np.errstate(over="ignore"):
+            cutoff = interaction_threshold + RELATIVE_TOLERANCE * max(
+                1.0, abs(interaction_threshold)
+            )
+        return ((left > cutoff) & (right > cutoff)).astype(float), 0.0
+    if weights is None:
+        raise RuntimeError(f"{kind} truth requires weights")
+    if kind == "correlated" and group_member_indices:
+        group_states = np.column_stack(
+            [np.mean(standardized[:, list(members)], axis=1) for members in group_member_indices]
+        )
+        return _weighted_signal(group_states, weights)
+    return _weighted_signal(standardized, weights, indices)
 
 
 def _select_sparse(
@@ -635,7 +670,6 @@ def _materialize_with_transform(
         positions = {feature: index for index, feature in enumerate(required)}
         weights = _resolve_weights(truth.weights, len(groups), seed)
         if truth.signal_form == "sentinels":
-            raw, ref_scale = _weighted_signal(standardized, weights)
             member_indices: tuple[tuple[int, ...], ...] = ()
             feature_weights = tuple(
                 FeatureWeight(feature, float(weight))
@@ -645,10 +679,6 @@ def _materialize_with_transform(
             member_indices = tuple(
                 tuple(positions[feature] for feature in group.members) for group in groups
             )
-            group_states = np.column_stack(
-                [np.mean(standardized[:, list(members)], axis=1) for members in member_indices]
-            )
-            raw, ref_scale = _weighted_signal(group_states, weights)
             contributions: dict[str, float] = dict.fromkeys(required, 0.0)
             for group, weight in zip(groups, weights, strict=True):
                 for feature in group.members:
@@ -658,6 +688,9 @@ def _materialize_with_transform(
                 for feature, weight in contributions.items()
                 if weight != 0.0
             )
+        raw, ref_scale = _evaluate_raw_score(
+            "correlated", standardized, weights=weights, group_member_indices=member_indices
+        )
         signal, sig_origin, sig_center, scale = _standardize_signal(raw, reference_scale=ref_scale)
         recovery_groups = tuple(
             RecoveryGroup(group.name, sentinels[index] if sentinels else None, group.members)
@@ -717,13 +750,15 @@ def _materialize_with_transform(
         standardized, col_stats = _completed_standardized_stats(
             population, required_features=truth.features
         )
-        left, right = standardized[:, 0], standardized[:, 1]
-        raw = (
-            left * right
-            if truth.operation == "product"
-            else ((left > truth.threshold) & (right > truth.threshold)).astype(float)
+        raw, ref_scale = _evaluate_raw_score(
+            "interaction",
+            standardized,
+            interaction_operation=truth.operation,
+            interaction_threshold=truth.threshold,
         )
-        signal, sig_origin, sig_center, scale = _standardize_signal(raw, name="interaction signal")
+        signal, sig_origin, sig_center, scale = _standardize_signal(
+            raw, name="interaction signal", reference_scale=ref_scale
+        )
         return _truth_pair(
             population,
             signal,
@@ -815,14 +850,7 @@ def _freeze_truth_spec(
 def _apply_truth_transform(transform: _TruthTransform, population: Population) -> MaterializedTruth:
     """Apply a frozen feature-to-score transform to another population without refitting."""
     if transform.kind == "null":
-        return MaterializedTruth(
-            kind="null",
-            signal=np.zeros(population.sample_count, dtype=np.float64),
-            feature_universe=population.feature_ids,
-            center=0.0,
-            scale=0.0,
-            description=transform.description,
-        )
+        return _truth_pair(population, np.zeros(population.sample_count), transform)[0]
     columns = _indices(population, transform.required_features)
     matrix = np.array(population.X[:, columns], copy=True)
     missing_rows, missing_columns = np.where(np.isnan(matrix))
@@ -833,38 +861,16 @@ def _apply_truth_transform(transform: _TruthTransform, population: Population) -
             / transform.columns.scales,
             dtype=np.float64,
         )
-        if transform.kind == "interaction":
-            left = standardized[:, 0]
-            right = standardized[:, 1]
-            if transform.interaction_operation == "product":
-                raw = left * right
-            else:
-                raw = (
-                    (left > transform.interaction_threshold)
-                    & (right > transform.interaction_threshold)
-                ).astype(float)
-        elif transform.kind == "correlated" and transform.group_member_indices:
-            group_states = np.column_stack(
-                [
-                    np.mean(standardized[:, list(members)], axis=1)
-                    for members in transform.group_member_indices
-                ]
-            )
-            raw = np.asarray(group_states @ transform.weights, dtype=np.float64)
-        else:
-            raw = np.asarray(standardized @ transform.weights, dtype=np.float64)
+        raw, _ = _evaluate_raw_score(
+            transform.kind,
+            standardized,
+            weights=transform.weights,
+            group_member_indices=transform.group_member_indices,
+            interaction_operation=transform.interaction_operation,
+            interaction_threshold=transform.interaction_threshold,
+        )
         signal = np.asarray(
             ((raw - transform.signal_origin) - transform.signal_center) / transform.scale,
             dtype=np.float64,
         )
-    return MaterializedTruth(
-        kind=transform.kind,
-        signal=signal,
-        feature_universe=population.feature_ids,
-        direct_features=transform.direct_features,
-        admissible_groups=transform.admissible_groups,
-        weights=transform.feature_weights,
-        center=transform.signal_origin + transform.signal_center,
-        scale=transform.scale,
-        description=transform.description,
-    )
+    return _truth_pair(population, signal, transform)[0]

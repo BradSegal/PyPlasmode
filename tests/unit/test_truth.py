@@ -228,7 +228,7 @@ def test_ill_conditioned_feature_interaction_and_weights_are_refused_with_guidan
     with pytest.raises(ValueError, match=r"feature 'a'.*subtract a constant or rescale"):
         materialize_truth(SparseTruth(features=("a", "b")), pop_ulp, seed=0)
 
-    # Constant-up-to-roundoff product interaction is refused rather than amplified.
+    # Constant-up-to-roundoff product interactions (non-zero and zero-support) are refused.
     X_const_prod = np.array([[-1.0, 0.3], [1.0, 0.7], [-1.0, 0.3], [1.0, 0.7]])
     with pytest.raises(ValueError, match=r"interaction signal.*subtract a constant or rescale"):
         ppm.calibrate_temporal_population(
@@ -241,6 +241,61 @@ def test_ill_conditioned_feature_interaction_and_weights_are_refused_with_guidan
             ),
             seed=0,
         )
+    X_zero_prod = np.array(
+        [[0.1, 0.0], [0.2, 0.0], [-0.1, 0.0], [-0.2, 0.0], [0.0, 1.0], [0.0, -1.0]]
+    )
+    with pytest.raises(ValueError, match=r"interaction signal.*subtract a constant or rescale"):
+        materialize_truth(
+            InteractionTruth(("a", "b"), operation="product"),
+            Population(X_zero_prod, ("a", "b")),
+            seed=0,
+        )
+    with pytest.raises(ValueError, match=r"interaction signal.*subtract a constant or rescale"):
+        ppm.calibrate_temporal_population(
+            Population(np.vstack((X_zero_prod, X_zero_prod)), ("a", "b")),
+            periods=("A",) * 6 + ("B",) * 6,
+            truth=InteractionTruth(("a", "b"), operation="product"),
+            period_specs=(
+                ppm.PeriodSpec("A", outcome=ppm.BinaryOutcome(probability=0.5, odds_ratio=3.0)),
+                ppm.PeriodSpec("B"),
+            ),
+            seed=0,
+        )
+
+    # Exact threshold ties (within float64 roundoff) count as equal, so not above.
+    X_tie = np.array([[0.2, 0.2], [0.5, 0.5]])
+    with pytest.raises(ValueError, match="nonconstant"):
+        materialize_truth(
+            InteractionTruth(("a", "b"), operation="threshold", threshold=1.0),
+            Population(X_tie, ("a", "b")),
+            seed=0,
+        )
+    X_tie_nonconst = np.array([[0.1, 0.1], [0.2, 0.2], [0.3, 0.3]])
+    tie_temp = ppm.calibrate_temporal_population(
+        Population(np.vstack((X_tie_nonconst, X_tie_nonconst)), ("a", "b")),
+        periods=("A",) * 3 + ("B",) * 3,
+        truth=InteractionTruth(("a", "b"), operation="threshold", threshold=0.0),
+        period_specs=(
+            ppm.PeriodSpec("A", outcome=ppm.BinaryOutcome(probability=0.5, odds_ratio=3.0)),
+            ppm.PeriodSpec("B"),
+        ),
+        seed=0,
+    )
+    assert tie_temp.probabilities[0] == pytest.approx(tie_temp.probabilities[1])
+    assert tie_temp.probabilities[2] > tie_temp.probabilities[1]
+    np.testing.assert_array_equal(tie_temp.probabilities[:3], tie_temp.probabilities[3:])
+
+    # Epoch timestamps 1 ms apart refuse with guidance to subtract a start date first.
+    ts = np.array([[1_700_000_000.0], [1_700_000_000.001]])
+    with pytest.raises(ValueError, match="subtract a start date first"):
+        materialize_truth(SparseTruth(features=("t",)), Population(ts, ("t",)), seed=0)
+    shifted_ts = ppm.calibrate_population(
+        Population(ts - 1_700_000_000.0, ("t",)),
+        truth=SparseTruth(features=("t",)),
+        outcome=ppm.BinaryOutcome(probability=0.5, odds_ratio=3.0),
+        seed=0,
+    )
+    np.testing.assert_allclose(shifted_ts.outcome_law.probabilities, [0.25, 0.75], atol=1e-12)
 
     # Non-constant product interaction gives identical risks on identical periods.
     X_var_prod = np.array([[-1.0, -1.0], [-1.0, 1.0], [1.0, -1.0], [1.0, 1.0]])

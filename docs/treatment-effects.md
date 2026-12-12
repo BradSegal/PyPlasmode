@@ -68,8 +68,10 @@ print(
 
 `binary_law.individual_effects` holds `tau_i = p1_i - p0_i` for every patient in the population,
 with exact mean `-0.05` and resulting risk-scale standard deviation `0.08`. The negative log-odds
-slope (`-0.6`) gives patients with higher C and D stronger risk reduction. Features A and B govern
-untreated risk (`binary_study.truth`), while C and D govern treatment-effect heterogeneity
+slope (`-0.6`) lowers treatment log-odds as C and D rise, giving stronger risk reduction among
+patients with the same baseline risk; across patients with different baseline risks, untreated risk
+(A and B) also shapes each risk difference. Features A and B govern untreated risk
+(`binary_study.truth`), while C and D govern treatment-effect heterogeneity
 (`binary_study.effect_truth`), so feature-recovery evaluators can score prognostic and
 effect-modifier selections separately.
 

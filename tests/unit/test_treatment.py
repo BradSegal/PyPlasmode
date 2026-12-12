@@ -375,3 +375,16 @@ def test_rare_binary_modifier_rounding_to_one_remains_valid_across_couplings() -
     )
     assert small_pos.individual_effects[0] == pytest.approx(-0.03745, abs=1e-4)
     assert small_pos.individual_effects[1] == pytest.approx(-0.06255, abs=1e-4)
+
+
+def test_constant_product_interaction_is_refused_as_effect_modifier() -> None:
+    X = np.array([[0.1, 0.0], [0.2, 0.0], [-0.1, 0.0], [-0.2, 0.0], [0.0, 1.0], [0.0, -1.0]])
+    with pytest.raises(ValueError, match=r"interaction signal.*subtract a constant or rescale"):
+        ppm.calibrate_treatment_population(
+            ppm.Population(X, ("a", "b")),
+            truth=ppm.NullTruth(),
+            effect_truth=ppm.InteractionTruth(("a", "b"), operation="product"),
+            outcome=ppm.BinaryOutcome(probability=0.5, odds_ratio=1.0),
+            treatment=ppm.TreatmentEffect(average_effect=0.0, effect_log_odds=float(np.log(3.0))),
+            seed=0,
+        )
