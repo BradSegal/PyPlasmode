@@ -216,3 +216,39 @@ def test_sampled_weights_reject_bounds_that_could_give_a_zero_or_undefined_weigh
 ) -> None:
     with pytest.raises(ValueError, match="sampled weight"):
         SampledWeights(**arguments)
+
+
+@pytest.mark.unit
+def test_ill_conditioned_feature_keeps_equal_weight_cancellation_and_transport() -> None:
+    import pyplasmode as ppm
+
+    u = float(np.nextafter(1.0, 2.0))
+    X = np.array([[1.0, -1.0], [1.0, 1.0], [u, -1.0], [u, 1.0]])
+    population = Population(X, ("a", "b"))
+
+    truth = materialize_truth(SparseTruth(features=("a", "b")), population, seed=0)
+    np.testing.assert_allclose(truth.signal, [-np.sqrt(2.0), 0.0, 0.0, np.sqrt(2.0)], atol=1e-12)
+
+    temporal = ppm.calibrate_temporal_population(
+        Population(np.vstack((X, X)), ("a", "b")),
+        periods=("A",) * 4 + ("B",) * 4,
+        truth=SparseTruth(features=("a", "b")),
+        period_specs=(
+            ppm.PeriodSpec("A", outcome=ppm.BinaryOutcome(probability=0.5, odds_ratio=3.0)),
+            ppm.PeriodSpec("B"),
+        ),
+        seed=0,
+    )
+    assert temporal.probabilities[1] == pytest.approx(0.5, abs=1e-12)
+    assert temporal.probabilities[2] == pytest.approx(0.5, abs=1e-12)
+    assert temporal.probabilities[5] == pytest.approx(0.5, abs=1e-12)
+    assert temporal.probabilities[6] == pytest.approx(0.5, abs=1e-12)
+    np.testing.assert_allclose(temporal.probabilities[:4], temporal.probabilities[4:], atol=1e-12)
+
+
+@pytest.mark.unit
+def test_collinear_weighted_cancellation_is_rejected_as_constant() -> None:
+    X = np.array([[0.3, 10.3], [0.7, 10.7]])
+    population = Population(X, ("a", "b"))
+    with pytest.raises(ValueError, match="nonconstant"):
+        materialize_truth(SparseTruth(features=("a", "b"), weights=(2.0, -2.0)), population, seed=0)
