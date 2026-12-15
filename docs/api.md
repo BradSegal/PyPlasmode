@@ -5,7 +5,9 @@ The guides explain when to use each: [Methods](methods.md) for generation and
 [Evaluation](evaluation.md) for scoring.
 
 Import every function, and every class you construct, from `pyplasmode`; the functions in
-`pyplasmode.metrics` are the exception. A few conventions hold throughout:
+`pyplasmode.metrics` are the exception. Return types and type aliases for fixed, temporal and
+treatment-effect laws live in their defining modules (`pyplasmode.outcomes`, `pyplasmode.generate`,
+`pyplasmode.temporal` and `pyplasmode.treatment`). A few conventions hold throughout:
 
 - **Matrices** have one row per observation and one column per feature. `feature_ids` gives one
   unique name per column, because selections and recovery targets refer to features by name.
@@ -37,6 +39,14 @@ not occur by the last risk time.
 ## Outcome specifications and results
 
 ::: pyplasmode.outcomes
+
+## Outcome laws over time
+
+::: pyplasmode.temporal
+
+## Individual treatment effects
+
+::: pyplasmode.treatment
 
 ## Feature sets and graphs
 

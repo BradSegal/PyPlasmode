@@ -26,6 +26,8 @@ from pyplasmode.generate import (
     PartitionedPlasmode,
     PartitionSampleSizes,
     Plasmode,
+    calibrate_population,
+    draw_plasmode,
     generate,
     generate_partitioned,
 )
@@ -55,7 +57,9 @@ from pyplasmode.outcomes import (
     RealizationError,
     SurvivalGeneratedOutcome,
     TimeToEventOutcome,
+    calibrate_outcome,
     days,
+    draw_outcome,
     duration,
     generate_outcome,
     years,
@@ -82,6 +86,19 @@ from pyplasmode.structures import (
     FeatureSets,
     StructureAlignment,
 )
+from pyplasmode.temporal import (
+    PeriodSpec,
+    assign_periods,
+    calibrate_temporal_population,
+    draw_temporal_plasmode,
+)
+from pyplasmode.treatment import (
+    TreatmentEffect,
+    calibrate_potential_outcomes,
+    calibrate_treatment_population,
+    draw_potential_outcomes,
+    draw_treatment_plasmode,
+)
 from pyplasmode.truth import (
     CorrelatedTruth,
     CustomSignal,
@@ -98,7 +115,7 @@ from pyplasmode.truth import (
     materialize_truth,
 )
 
-__version__ = "1.2.1"
+__version__ = "1.3.0"
 
 __all__ = [
     "BinaryGeneratedOutcome",
@@ -138,6 +155,7 @@ __all__ = [
     "PanelEvaluation",
     "PartitionSampleSizes",
     "PartitionedPlasmode",
+    "PeriodSpec",
     "Plasmode",
     "Population",
     "PopulationPartition",
@@ -155,10 +173,22 @@ __all__ = [
     "StructureAlignment",
     "SurvivalGeneratedOutcome",
     "TimeToEventOutcome",
+    "TreatmentEffect",
     "TruthSpec",
     "__version__",
+    "assign_periods",
+    "calibrate_outcome",
+    "calibrate_population",
+    "calibrate_potential_outcomes",
+    "calibrate_temporal_population",
+    "calibrate_treatment_population",
     "compare_paired_replicates",
     "days",
+    "draw_outcome",
+    "draw_plasmode",
+    "draw_potential_outcomes",
+    "draw_temporal_plasmode",
+    "draw_treatment_plasmode",
     "duration",
     "evaluate_fractional_recovery",
     "evaluate_graph_region",

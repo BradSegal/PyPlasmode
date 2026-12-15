@@ -8,7 +8,10 @@ for the model parameters, such as an intercept, that produce the requested value
 Each class takes targets for the outcome's level and one effect, per standard deviation of the
 generating score (the number computed for each row from the generating features); a target AUC
 can be provided instead of the effect for binary and time-to-event outcomes. The solved
-parameters are stored in `outcome.calibration`.
+parameters are stored in `outcome.calibration`. For calibrating once across repeated studies see
+[Fixed laws for repeated studies](methods.md#fixed-laws-for-repeated-studies); for laws that
+change over periods see [Outcome laws over time](temporal.md); for paired treated and untreated
+outcomes see [Individual treatment effects](treatment-effects.md).
 
 ## Shared example population
 

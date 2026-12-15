@@ -3,13 +3,21 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import partial
 from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
 
-from pyplasmode._validation import identities, integer
+from pyplasmode._validation import (
+    RELATIVE_TOLERANCE,
+    check_standardizable,
+    identities,
+    integer,
+    standardize_1d,
+    standardized_ok,
+)
 from pyplasmode.data import Population
 from pyplasmode.structures import FeatureSets
 
@@ -257,7 +265,8 @@ class InteractionTruth:
         features: Two distinct feature IDs that form the joint selection target.
         operation: `"product"` multiplies values. `"threshold"` tests if both exceed the cutoff.
         threshold: Finite cutoff in feature standard deviations. With `"threshold"`, the indicator
-            is one when both standardised values exceed the cutoff and zero otherwise. The
+            is one when both standardised values exceed the cutoff and zero otherwise; values
+            within relative tolerance `1e-12` of `threshold` count as equal (not above). The
             indicator is then standardised to form the generating score. A constant indicator raises
             `ValueError` during generation.
     """
@@ -345,31 +354,85 @@ def _resolve_weights(weights: WeightSpec, count: int, seed: int) -> NDArray[np.f
     return np.asarray(weights or tuple(1.0 for _ in range(count)), dtype=np.float64)
 
 
-def _completed_standardized(
+def _empty_float() -> NDArray[np.float64]:
+    return np.empty(0, dtype=np.float64)
+
+
+@dataclass(frozen=True, slots=True)
+class _ColumnStats:
+    """Saved per-column imputation and standardisation parameters."""
+
+    medians: NDArray[np.float64] = field(default_factory=_empty_float)
+    origins: NDArray[np.float64] = field(default_factory=_empty_float)
+    means: NDArray[np.float64] = field(default_factory=_empty_float)
+    scales: NDArray[np.float64] = field(default_factory=_empty_float)
+
+    def select(self, indices: NDArray[np.int64]) -> _ColumnStats:
+        return _ColumnStats(
+            self.medians[indices], self.origins[indices], self.means[indices], self.scales[indices]
+        )
+
+
+def _feature_precision_hint(values: NDArray[np.float64]) -> str:
+    low, high = float(values.min()), float(values.max())
+    # Approximate Unix timestamps from 1980 through 2100 in s, ms, µs or ns.
+    if any(315e6 * unit <= low <= high <= 4.134e9 * unit for unit in (1, 1e3, 1e6, 1e9)):
+        return (
+            "If these are Unix timestamps, subtract a start date first, before float64 conversion."
+        )
+    return "Subtract a reference value or rescale the feature before converting to float64."
+
+
+def _completed_standardized_stats(
     population: Population, *, required_features: tuple[str, ...] = ()
-) -> NDArray[np.float64]:
-    """Median-complete observed columns and retain missing columns as constants."""
+) -> tuple[NDArray[np.float64], _ColumnStats]:
+    """Median-complete and standardise columns, returning arrays and preprocessing stats."""
     required = _indices(population, required_features)
+    column_names = required_features or population.feature_ids
     matrix = np.array(population.X[:, required] if required_features else population.X, copy=True)
     all_missing = np.isnan(matrix).all(axis=0)
     unavailable = tuple(
         feature for feature, missing in zip(required_features, all_missing, strict=False) if missing
     )
     if unavailable:
-        raise ValueError(f"truth features are entirely missing: {unavailable}")
+        raise ValueError(
+            f"truth features are entirely missing: {unavailable}. "
+            "Supply observed values or choose other features."
+        )
     medians = np.zeros(matrix.shape[1], dtype=np.float64)
     observed = ~all_missing
     medians[observed] = np.nanmedian(matrix[:, observed], axis=0)
     missing_rows, missing_columns = np.where(np.isnan(matrix))
     matrix[missing_rows, missing_columns] = medians[missing_columns]
-    scales = np.std(matrix, axis=0)
+    is_constant = np.all(matrix == matrix[0:1, :], axis=0)
     constants = tuple(
-        feature for feature, scale in zip(required_features, scales, strict=False) if scale == 0.0
+        feature for feature, const in zip(required_features, is_constant, strict=False) if const
     )
     if constants:
-        raise ValueError(f"truth features are constant: {constants}")
-    scales[scales == 0.0] = 1.0
-    return np.asarray((matrix - np.mean(matrix, axis=0)) / scales, dtype=np.float64)
+        raise ValueError(
+            f"truth features are constant: {constants}. Choose features that vary across rows."
+        )
+    for index, feature in enumerate(column_names):
+        if not is_constant[index]:
+            check_standardizable(
+                matrix[:, index],
+                name=f"feature {feature!r}",
+                precision_hint=_feature_precision_hint,
+            )
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        means = np.asarray(np.mean(matrix, axis=0), dtype=np.float64)
+        scales = np.asarray(np.std(matrix, axis=0), dtype=np.float64)
+        scales[is_constant] = 1.0
+        standardized = np.asarray((matrix - means) / scales, dtype=np.float64)
+    origins = np.zeros(matrix.shape[1], dtype=np.float64)
+    for index, feature in enumerate(column_names):
+        if not is_constant[index] and not standardized_ok(standardized[:, index]):
+            standardized[:, index], origins[index], means[index], scales[index] = standardize_1d(
+                matrix[:, index],
+                name=f"feature {feature!r}",
+                precision_hint=_feature_precision_hint,
+            )
+    return standardized, _ColumnStats(medians, origins, means, scales)
 
 
 def _indices(population: Population, features: tuple[str, ...]) -> NDArray[np.int64]:
@@ -380,22 +443,97 @@ def _indices(population: Population, features: tuple[str, ...]) -> NDArray[np.in
     return np.asarray([positions[feature] for feature in features], dtype=np.int64)
 
 
-def _standardize_signal(signal: NDArray[np.float64]) -> tuple[NDArray[np.float64], float, float]:
-    if signal.ndim != 1 or not np.isfinite(signal).all():
-        raise ValueError("truth signal must be finite and one-dimensional")
-    center = float(np.mean(signal))
-    scale = float(np.std(signal))
-    if not np.isfinite(scale) or scale <= 0.0:
-        raise ValueError("a non-null truth signal must be nonconstant")
-    return (signal - center) / scale, center, scale
+def _standardize_signal(
+    signal: NDArray[np.float64],
+    *,
+    name: str = "truth signal",
+    reference_scale: float = 0.0,
+    precision_hint: Callable[[NDArray[np.float64]], str] | None = None,
+) -> tuple[NDArray[np.float64], float, float, float]:
+    z, origin, center, scale = standardize_1d(
+        signal, name=name, reference_scale=reference_scale, precision_hint=precision_hint
+    )
+    if scale <= 0.0:
+        hint = (
+            "Choose a signal that varies across rows."
+            if precision_hint is None
+            else precision_hint(signal)
+        )
+        raise ValueError(f"{name} must be nonconstant. {hint}")
+    return z, origin, center, scale
+
+
+def _weighted_precision_hint(raw: NDArray[np.float64]) -> str:
+    if np.max(np.abs(raw)) < np.finfo(np.float64).tiny:
+        return "Check for weights that cancel or use larger weights if they are tiny."
+    return "Use weights of a different magnitude or choose features and weights that do not cancel."
+
+
+def _interaction_precision_hint(
+    raw: NDArray[np.float64],
+    *,
+    operation: Literal["product", "threshold"],
+    standardized: NDArray[np.float64],
+) -> str:
+    if operation == "threshold":
+        if raw[0] == 0.0:
+            return "No row has both features above the cutoff. Lower the cutoff or change features."
+        return "Every row has both features above the cutoff. Raise the cutoff or change features."
+    nonzero = np.abs(standardized) > RELATIVE_TOLERANCE * np.max(np.abs(standardized), axis=0)
+    if not np.any(nonzero[:, 0] & nonzero[:, 1]):
+        return (
+            "The product is constant up to rounding. "
+            "The features never occur together with non-zero standardised values in the same row. "
+            "Choose features whose standardised values overlap."
+        )
+    return "The product is constant up to rounding. Choose features whose product varies by row."
 
 
 def _weighted_signal(
-    standardized: NDArray[np.float64], indices: NDArray[np.int64], weights: NDArray[np.float64]
-) -> NDArray[np.float64]:
+    standardized: NDArray[np.float64],
+    weights: NDArray[np.float64],
+    indices: NDArray[np.int64] | None = None,
+) -> tuple[NDArray[np.float64], float]:
     if not np.isfinite(weights).all() or np.all(weights == 0.0):
         raise ValueError("truth weights must be finite and not all zero")
-    return np.asarray(standardized[:, indices] @ weights, dtype=np.float64)
+    columns = standardized if indices is None else standardized[:, indices]
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        raw = np.asarray(columns @ weights, dtype=np.float64)
+        ref_scale = float(np.sum(np.abs(weights)))
+    return raw, ref_scale
+
+
+def _evaluate_raw_score(
+    kind: TruthKind,
+    standardized: NDArray[np.float64],
+    *,
+    weights: NDArray[np.float64] | None = None,
+    indices: NDArray[np.int64] | None = None,
+    group_member_indices: tuple[tuple[int, ...], ...] = (),
+    interaction_operation: Literal["product", "threshold"] | None = None,
+    interaction_threshold: float = 0.0,
+) -> tuple[NDArray[np.float64], float]:
+    """Compute the unstandardised generating score and its precision reference scale."""
+    if kind == "interaction":
+        left, right = standardized[:, 0], standardized[:, 1]
+        if interaction_operation == "product":
+            with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+                raw = np.asarray(left * right, dtype=np.float64)
+                ref_scale = float(np.max(np.abs(left)) * np.max(np.abs(right)))
+            return raw, ref_scale
+        with np.errstate(over="ignore"):
+            cutoff = interaction_threshold + RELATIVE_TOLERANCE * max(
+                1.0, abs(interaction_threshold)
+            )
+        return ((left > cutoff) & (right > cutoff)).astype(float), 0.0
+    if weights is None:
+        raise RuntimeError(f"{kind} truth requires weights")
+    if kind == "correlated" and group_member_indices:
+        group_states = np.column_stack(
+            [np.mean(standardized[:, list(members)], axis=1) for members in group_member_indices]
+        )
+        return _weighted_signal(group_states, weights)
+    return _weighted_signal(standardized, weights, indices)
 
 
 def _select_sparse(
@@ -440,7 +578,7 @@ def _materialize_custom(truth: CustomTruth, population: Population, seed: int) -
         + first.graph_region
     )
     _indices(population, declared)
-    signal, center, scale = _standardize_signal(first_signal)
+    signal, sig_origin, sig_center, scale = _standardize_signal(first_signal)
     return MaterializedTruth(
         kind="custom",
         signal=signal,
@@ -449,76 +587,110 @@ def _materialize_custom(truth: CustomTruth, population: Population, seed: int) -
         admissible_groups=first.groups,
         weights=first.weights,
         graph_region=first.graph_region,
-        center=center,
+        center=sig_origin + sig_center,
         scale=scale,
         description=first.description,
     )
 
 
-def materialize_truth(
+@dataclass(frozen=True, slots=True)
+class _TruthTransform:
+    """Frozen feature-to-score transform for transporting a built-in truth across periods."""
+
+    kind: TruthKind
+    required_features: tuple[str, ...] = ()
+    columns: _ColumnStats = field(default_factory=_ColumnStats)
+    weights: NDArray[np.float64] = field(default_factory=_empty_float)
+    group_member_indices: tuple[tuple[int, ...], ...] = ()
+    interaction_operation: Literal["product", "threshold"] | None = None
+    interaction_threshold: float = 0.0
+    signal_origin: float = 0.0
+    signal_center: float = 0.0
+    scale: float = 0.0
+    direct_features: tuple[str, ...] = ()
+    admissible_groups: tuple[RecoveryGroup, ...] = ()
+    feature_weights: tuple[FeatureWeight, ...] = ()
+    description: str = ""
+
+
+def _truth_pair(
+    population: Population, signal: NDArray[np.float64], transform: _TruthTransform
+) -> tuple[MaterializedTruth, _TruthTransform]:
+    return (
+        MaterializedTruth(
+            kind=transform.kind,
+            signal=signal,
+            feature_universe=population.feature_ids,
+            direct_features=transform.direct_features,
+            admissible_groups=transform.admissible_groups,
+            weights=transform.feature_weights,
+            center=transform.signal_origin + transform.signal_center,
+            scale=transform.scale,
+            description=transform.description,
+        ),
+        transform,
+    )
+
+
+def _materialize_with_transform(
     truth: TruthSpec,
     population: Population,
     *,
     seed: int,
     feature_sets: FeatureSets | None = None,
-) -> MaterializedTruth:
-    """Compute the generating score and record the feature-selection targets.
-
-    Built-in specifications median-impute and standardise the feature columns they use.
-    Non-null generating scores are standardised to mean zero and unit population standard
-    deviation. Null scores are zero on every row.
-
-    Args:
-        truth: Built-in signal specification or a `CustomTruth` wrapping a callback.
-        seed: Non-negative integer for automatic choices or the custom callback.
-        feature_sets: Named feature groups required by correlated and module specifications.
-
-    Raises:
-        ValueError: Invalid settings or targets, an infeasible automatic selection, a non-finite
-            or constant non-null generating score, or a custom callback that returns the wrong
-            shape or differs between identical calls.
-        TypeError: The specification type is unsupported.
-    """
+) -> tuple[MaterializedTruth, _TruthTransform | None]:
+    """Materialise `truth` and return a frozen transform for built-in specifications."""
     integer(seed, "seed")
     if isinstance(truth, NullTruth):
-        return MaterializedTruth(
-            kind="null",
-            signal=np.zeros(population.sample_count),
-            feature_universe=population.feature_ids,
-            center=0.0,
-            scale=0.0,
-            description="No biomarker signal",
+        return _truth_pair(
+            population,
+            np.zeros(population.sample_count),
+            _TruthTransform(kind="null", description="No biomarker signal"),
         )
+    if isinstance(truth, CustomTruth):
+        return _materialize_custom(truth, population, seed), None
 
     rng = np.random.default_rng(seed)
     if isinstance(truth, SparseTruth):
         if truth.features:
             features = truth.features
-            standardized = _completed_standardized(population, required_features=features)
-            selected = np.arange(len(features), dtype=np.int64)
+            standardized, col_stats = _completed_standardized_stats(
+                population, required_features=features
+            )
+            selected: NDArray[np.int64] | None = None
         else:
             if truth.count is None:
                 raise RuntimeError("sparse truth count is missing")
-            standardized = _completed_standardized(population)
+            standardized, col_stats = _completed_standardized_stats(population)
             selected = _select_sparse(
                 standardized, truth.count, truth.max_absolute_correlation, rng
             )
             features = tuple(population.feature_ids[index] for index in selected)
+            col_stats = col_stats.select(selected)
         weights = _resolve_weights(truth.weights, len(features), seed)
-        raw = _weighted_signal(standardized, selected, weights)
-        signal, center, scale = _standardize_signal(raw)
-        return MaterializedTruth(
-            kind="sparse",
-            signal=signal,
-            feature_universe=population.feature_ids,
-            direct_features=features,
-            weights=tuple(
-                FeatureWeight(feature, float(weight))
-                for feature, weight in zip(features, weights, strict=True)
+        raw, ref_scale = _weighted_signal(standardized, weights, selected)
+        signal, sig_origin, sig_center, scale = _standardize_signal(
+            raw, reference_scale=ref_scale, precision_hint=_weighted_precision_hint
+        )
+        feature_weights = tuple(
+            FeatureWeight(feature, float(weight))
+            for feature, weight in zip(features, weights, strict=True)
+        )
+        return _truth_pair(
+            population,
+            signal,
+            _TruthTransform(
+                kind="sparse",
+                required_features=features,
+                columns=col_stats,
+                weights=weights,
+                signal_origin=sig_origin,
+                signal_center=sig_center,
+                scale=scale,
+                direct_features=features,
+                feature_weights=feature_weights,
+                description=f"Sparse exact truth over {len(features)} features",
             ),
-            center=center,
-            scale=scale,
-            description=f"Sparse exact truth over {len(features)} features",
         )
 
     if isinstance(truth, CorrelatedTruth):
@@ -550,26 +722,21 @@ def materialize_truth(
             if truth.signal_form == "sentinels"
             else tuple(dict.fromkeys(feature for group in groups for feature in group.members))
         )
-        standardized = _completed_standardized(population, required_features=required)
+        standardized, col_stats = _completed_standardized_stats(
+            population, required_features=required
+        )
         positions = {feature: index for index, feature in enumerate(required)}
         weights = _resolve_weights(truth.weights, len(groups), seed)
         if truth.signal_form == "sentinels":
-            selected = np.arange(len(sentinels), dtype=np.int64)
-            raw = _weighted_signal(standardized, selected, weights)
+            member_indices: tuple[tuple[int, ...], ...] = ()
             feature_weights = tuple(
                 FeatureWeight(feature, float(weight))
                 for feature, weight in zip(sentinels, weights, strict=True)
             )
         else:
-            group_states = np.column_stack(
-                [
-                    np.mean(
-                        standardized[:, [positions[feature] for feature in group.members]], axis=1
-                    )
-                    for group in groups
-                ]
+            member_indices = tuple(
+                tuple(positions[feature] for feature in group.members) for group in groups
             )
-            raw = np.asarray(group_states @ weights, dtype=np.float64)
             contributions: dict[str, float] = dict.fromkeys(required, 0.0)
             for group, weight in zip(groups, weights, strict=True):
                 for feature in group.members:
@@ -579,66 +746,198 @@ def materialize_truth(
                 for feature, weight in contributions.items()
                 if weight != 0.0
             )
-        signal, center, scale = _standardize_signal(raw)
+        raw, ref_scale = _evaluate_raw_score(
+            "correlated", standardized, weights=weights, group_member_indices=member_indices
+        )
+        signal, sig_origin, sig_center, scale = _standardize_signal(
+            raw, reference_scale=ref_scale, precision_hint=_weighted_precision_hint
+        )
         recovery_groups = tuple(
             RecoveryGroup(group.name, sentinels[index] if sentinels else None, group.members)
             for index, group in enumerate(groups)
         )
-        return MaterializedTruth(
-            kind="correlated",
-            signal=signal,
-            feature_universe=population.feature_ids,
-            direct_features=sentinels,
-            admissible_groups=recovery_groups,
-            weights=feature_weights,
-            center=center,
-            scale=scale,
-            description=f"Correlated {truth.signal_form} truth over {len(groups)} groups",
+        return _truth_pair(
+            population,
+            signal,
+            _TruthTransform(
+                kind="correlated",
+                required_features=required,
+                columns=col_stats,
+                weights=weights,
+                group_member_indices=member_indices,
+                signal_origin=sig_origin,
+                signal_center=sig_center,
+                scale=scale,
+                direct_features=sentinels,
+                admissible_groups=recovery_groups,
+                feature_weights=feature_weights,
+                description=f"Correlated {truth.signal_form} truth over {len(groups)} groups",
+            ),
         )
 
     if isinstance(truth, ModuleTruth):
         if feature_sets is None:
             raise ValueError("ModuleTruth requires FeatureSets")
         feature_set = feature_sets.get(truth.set_name)
-        standardized = _completed_standardized(population, required_features=feature_set.members)
-        selected = np.arange(len(feature_set.members), dtype=np.int64)
+        standardized, col_stats = _completed_standardized_stats(
+            population, required_features=feature_set.members
+        )
         weights = _resolve_weights(truth.weights, len(feature_set.members), seed)
         if len(weights) != len(feature_set.members):
             raise ValueError("module weights require one value per set member")
-        raw = _weighted_signal(standardized, selected, weights)
-        signal, center, scale = _standardize_signal(raw)
-        return MaterializedTruth(
-            kind="module",
-            signal=signal,
-            feature_universe=population.feature_ids,
-            weights=tuple(
-                FeatureWeight(feature, float(weight))
-                for feature, weight in zip(feature_set.members, weights, strict=True)
+        raw, ref_scale = _weighted_signal(standardized, weights)
+        signal, sig_origin, sig_center, scale = _standardize_signal(
+            raw, reference_scale=ref_scale, precision_hint=_weighted_precision_hint
+        )
+        return _truth_pair(
+            population,
+            signal,
+            _TruthTransform(
+                kind="module",
+                required_features=feature_set.members,
+                columns=col_stats,
+                weights=weights,
+                signal_origin=sig_origin,
+                signal_center=sig_center,
+                scale=scale,
+                feature_weights=tuple(
+                    FeatureWeight(feature, float(weight))
+                    for feature, weight in zip(feature_set.members, weights, strict=True)
+                ),
+                description=f"Weighted module truth: {feature_set.name}",
             ),
-            center=center,
-            scale=scale,
-            description=f"Weighted module truth: {feature_set.name}",
         )
 
     if isinstance(truth, InteractionTruth):
-        standardized = _completed_standardized(population, required_features=truth.features)
-        left = standardized[:, 0]
-        right = standardized[:, 1]
-        if truth.operation == "product":
-            raw = left * right
-        else:
-            raw = ((left > truth.threshold) & (right > truth.threshold)).astype(float)
-        signal, center, scale = _standardize_signal(raw)
-        return MaterializedTruth(
-            kind="interaction",
-            signal=signal,
-            feature_universe=population.feature_ids,
-            direct_features=truth.features,
-            center=center,
-            scale=scale,
-            description=f"Pairwise {truth.operation} interaction",
+        standardized, col_stats = _completed_standardized_stats(
+            population, required_features=truth.features
+        )
+        raw, ref_scale = _evaluate_raw_score(
+            "interaction",
+            standardized,
+            interaction_operation=truth.operation,
+            interaction_threshold=truth.threshold,
+        )
+        signal, sig_origin, sig_center, scale = _standardize_signal(
+            raw,
+            name="interaction signal",
+            reference_scale=ref_scale,
+            precision_hint=partial(
+                _interaction_precision_hint, operation=truth.operation, standardized=standardized
+            ),
+        )
+        return _truth_pair(
+            population,
+            signal,
+            _TruthTransform(
+                kind="interaction",
+                required_features=truth.features,
+                columns=col_stats,
+                interaction_operation=truth.operation,
+                interaction_threshold=truth.threshold,
+                signal_origin=sig_origin,
+                signal_center=sig_center,
+                scale=scale,
+                direct_features=truth.features,
+                description=f"Pairwise {truth.operation} interaction",
+            ),
         )
 
-    if isinstance(truth, CustomTruth):
-        return _materialize_custom(truth, population, seed)
     raise TypeError(f"unsupported truth specification: {type(truth).__name__}")
+
+
+def materialize_truth(
+    truth: TruthSpec,
+    population: Population,
+    *,
+    seed: int,
+    feature_sets: FeatureSets | None = None,
+) -> MaterializedTruth:
+    """Compute the generating score and record the feature-selection targets.
+
+    Built-in specifications median-impute and standardise the feature columns they use.
+    Non-null generating scores are standardised to mean zero and unit population standard
+    deviation. Null scores are zero on every row.
+
+    Args:
+        truth: Built-in signal specification or a `CustomTruth` wrapping a callback.
+        seed: Non-negative integer for automatic choices or the custom callback.
+        feature_sets: Named feature groups required by correlated and module specifications.
+
+    Raises:
+        ValueError: Invalid settings or targets, an infeasible automatic selection, a non-finite,
+            constant or ill-conditioned non-null generating score, or a custom callback that
+            returns the wrong shape or differs between identical calls.
+        TypeError: The specification type is unsupported.
+    """
+    materialized, _ = _materialize_with_transform(
+        truth, population, seed=seed, feature_sets=feature_sets
+    )
+    return materialized
+
+
+def _freeze_truth_spec(
+    truth: TruthSpec,
+    population: Population,
+    *,
+    seed: int,
+    feature_sets: FeatureSets | None,
+) -> TruthSpec:
+    """Resolve automatic feature and weight draws once so later periods share the same truth."""
+    if isinstance(truth, SparseTruth) and (
+        truth.count is not None or isinstance(truth.weights, SampledWeights)
+    ):
+        materialized = materialize_truth(truth, population, seed=seed, feature_sets=feature_sets)
+        return SparseTruth(
+            features=materialized.direct_features,
+            weights=tuple(item.weight for item in materialized.weights),
+            max_absolute_correlation=truth.max_absolute_correlation,
+        )
+    if isinstance(truth, CorrelatedTruth) and (
+        (truth.signal_form == "sentinels" and not truth.sentinels)
+        or isinstance(truth.weights, SampledWeights)
+    ):
+        materialized = materialize_truth(truth, population, seed=seed, feature_sets=feature_sets)
+        resolved_weights = _resolve_weights(truth.weights, len(truth.group_names), seed)
+        return CorrelatedTruth(
+            truth.group_names,
+            materialized.direct_features if truth.signal_form == "sentinels" else (),
+            weights=tuple(float(value) for value in resolved_weights),
+            signal_form=truth.signal_form,
+        )
+    if isinstance(truth, ModuleTruth) and isinstance(truth.weights, SampledWeights):
+        materialized = materialize_truth(truth, population, seed=seed, feature_sets=feature_sets)
+        return ModuleTruth(
+            truth.set_name,
+            weights=tuple(item.weight for item in materialized.weights),
+        )
+    return truth
+
+
+def _apply_truth_transform(transform: _TruthTransform, population: Population) -> MaterializedTruth:
+    """Apply a frozen feature-to-score transform to another population without refitting."""
+    if transform.kind == "null":
+        return _truth_pair(population, np.zeros(population.sample_count), transform)[0]
+    columns = _indices(population, transform.required_features)
+    matrix = np.array(population.X[:, columns], copy=True)
+    missing_rows, missing_columns = np.where(np.isnan(matrix))
+    matrix[missing_rows, missing_columns] = transform.columns.medians[missing_columns]
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        standardized = np.asarray(
+            ((matrix - transform.columns.origins) - transform.columns.means)
+            / transform.columns.scales,
+            dtype=np.float64,
+        )
+        raw, _ = _evaluate_raw_score(
+            transform.kind,
+            standardized,
+            weights=transform.weights,
+            group_member_indices=transform.group_member_indices,
+            interaction_operation=transform.interaction_operation,
+            interaction_threshold=transform.interaction_threshold,
+        )
+        signal = np.asarray(
+            ((raw - transform.signal_origin) - transform.signal_center) / transform.scale,
+            dtype=np.float64,
+        )
+    return _truth_pair(population, signal, transform)[0]

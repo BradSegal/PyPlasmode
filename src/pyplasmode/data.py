@@ -212,32 +212,71 @@ def resample_population(
     return ResampledPopulation(population.X[indices], population.feature_ids, indices)
 
 
+def _sampling_probabilities(
+    weights: ArrayLike, size: int, *, sample_size: int, without_replacement: bool
+) -> NDArray[np.float64]:
+    array = np.asarray(weights, dtype=np.float64)
+    if array.ndim != 1 or array.shape[0] != size:
+        raise ValueError("sampling weights must contain one value per population row")
+    if not np.isfinite(array).all() or np.any(array < 0.0):
+        raise ValueError("sampling weights must be finite and non-negative")
+    total = float(np.sum(array))
+    if not np.isfinite(total) or total <= 0.0:
+        raise ValueError("sampling weights must have positive sum")
+    if without_replacement and int(np.count_nonzero(array > 0.0)) < sample_size:
+        raise ValueError("sampling weights have fewer positive rows than sample_size")
+    return np.asarray(array / total, dtype=np.float64)
+
+
 def sample_population(
     population: Population,
     sample_size: int,
     rng: np.random.Generator,
     *,
     method: SamplingMethod = "with_replacement",
+    weights: ArrayLike | None = None,
 ) -> ResampledPopulation:
-    """Draw whole rows uniformly and return them with zero-based source indices.
+    """Draw whole rows and return them with zero-based source indices.
+
+    Rows are drawn uniformly unless `weights` is supplied, in which case sampling probabilities
+    are proportional to `weights`.
 
     Args:
         sample_size: Positive number of rows to draw.
         method: `"with_replacement"` allows repeats. `"without_replacement"` draws distinct rows.
+        weights: Optional finite non-negative sampling weights, one per row of `population`, with
+            positive sum.
 
     Raises:
-        ValueError: The size is not a positive integer, the method is unsupported, or a draw
-            without replacement exceeds the available row count.
+        ValueError: The size is not a positive integer, the method is unsupported, the weights are
+            invalid, or a draw without replacement exceeds the available positively weighted rows.
     """
-    if method == "with_replacement":
-        return resample_population(population, sample_size, rng)
-    if method != "without_replacement":
+    if method not in {"with_replacement", "without_replacement"}:
         raise ValueError("sampling method is unsupported")
     integer(sample_size, "sample_size", minimum=1)
-    if sample_size > population.sample_count:
+    if method == "without_replacement" and sample_size > population.sample_count:
         raise ValueError("sample_size exceeds the population without replacement")
+    if weights is None:
+        if method == "with_replacement":
+            return resample_population(population, sample_size, rng)
+        indices = np.asarray(
+            rng.choice(population.sample_count, size=sample_size, replace=False),
+            dtype=np.int64,
+        )
+        return ResampledPopulation(population.X[indices], population.feature_ids, indices)
+    probabilities = _sampling_probabilities(
+        weights,
+        population.sample_count,
+        sample_size=sample_size,
+        without_replacement=method == "without_replacement",
+    )
     indices = np.asarray(
-        rng.choice(population.sample_count, size=sample_size, replace=False),
+        rng.choice(
+            population.sample_count,
+            size=sample_size,
+            replace=method == "with_replacement",
+            p=probabilities,
+        ),
         dtype=np.int64,
     )
     return ResampledPopulation(population.X[indices], population.feature_ids, indices)

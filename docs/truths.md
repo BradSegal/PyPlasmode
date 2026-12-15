@@ -185,7 +185,8 @@ Write `InteractionTruth(features=("A", "B"))` and choose the `operation`:
 - `"product"` (the default) multiplies the two standardised values, so the effect of one feature
   is proportional to the other's value, and reverses when the other is below its mean.
 - `"threshold"` gives 1 when both standardised values are above `threshold` (in standard
-  deviations, default 0.0) and 0 otherwise.
+  deviations, default 0.0) and 0 otherwise; values within relative tolerance `1e-12` of `threshold`
+  count as equal (not above).
 
 Measure recovery with `evaluate_fractional_recovery(..., estimand="interaction")`: the probability
 that the selection contains both features.
