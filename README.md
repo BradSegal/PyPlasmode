@@ -1,4 +1,9 @@
-# PyPlasmode
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/BradSegal/PyPlasmode/main/docs/assets/brand/pyplasmode-lockup-dark.svg">
+    <img alt="PyPlasmode" src="https://raw.githubusercontent.com/BradSegal/PyPlasmode/main/docs/assets/brand/pyplasmode-lockup-light.svg" width="440">
+  </picture>
+</h1>
 
 [![PyPI](https://img.shields.io/pypi/v/pyplasmode)](https://pypi.org/project/pyplasmode/)
 [![Python versions](https://img.shields.io/pypi/pyversions/pyplasmode)](https://pypi.org/project/pyplasmode/)
@@ -7,10 +12,15 @@
 [![Licence](https://img.shields.io/pypi/l/pyplasmode)](https://github.com/BradSegal/PyPlasmode/blob/main/LICENSE)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24518248.svg)](https://doi.org/10.5281/zenodo.24518248)
 
-A model can predict an outcome well while ranking the wrong features first. In real data, you
-usually cannot tell because you do not know which features generated the outcome. PyPlasmode
-keeps your feature data and simulates the outcome from features you choose. You can then measure
-both how well a model predicts the outcome and how many of the generating features it finds.
+We live in an age of accelerating research where the rate of production outstrips our ability to
+verify. This is true of humans and is increasingly true of AI agents. This is problematic for
+empirical sciences like biology and medicine because the goal of the analysis is to determine
+what matters and verifying this in reality takes years. We can evaluate predictive performance
+today on holdout data but we cannot evaluate claims about what drives outcomes in real data
+because we cannot know what is true. This library enables you to preserve the feature realism of
+your data and simulate the outcome based on a select number of features so you know exactly what
+is true and can evaluate any method, pipeline, or agent for how effectively it can recover these
+ground truth features: A discovery benchmark in your own data in silico.
 
 A dataset of measured features with a simulated outcome is called a *plasmode*. Sampling whole
 rows keeps the relationships between measured features, which is what makes finding the right
@@ -18,6 +28,8 @@ ones hard. The library was made for biomarker benchmarking. It takes a non-empty
 with one observation per row and a unique name for each feature. Use NaN for missing values.
 Infinite values are rejected. It does not fit models. You fit them with your own tools and give
 back their predictions, rankings or selected panels.
+
+![Five steps: sample whole rows, choose a signal, simulate the outcome, fit your own model, score recovery](https://raw.githubusercontent.com/BradSegal/PyPlasmode/main/docs/assets/brand/how-it-works.svg)
 
 [![From observed measurements to simulated outcomes, model predictions and feature recovery](https://raw.githubusercontent.com/BradSegal/PyPlasmode/main/docs/assets/concepts/plasmode-workflow.png)](https://bradsegal.github.io/PyPlasmode/methods/)
 
@@ -113,6 +125,8 @@ Vary the signal, the outcome and the evaluation to match the conditions your met
 - **Evaluation:** prediction accuracy, feature and group recovery, reconstruction of the
   generating score and stability across refits. Recovery can be compared with what random
   selection would achieve (recovery above chance), including when importance scores tie.
+
+![Null, sparse, correlated, distributed and interaction signals; purple columns are the generating features](https://raw.githubusercontent.com/BradSegal/PyPlasmode/main/docs/assets/brand/signal-structures.svg)
 
 [Methods](https://bradsegal.github.io/PyPlasmode/methods/) describes how datasets are generated.
 See also the [signal](https://bradsegal.github.io/PyPlasmode/truths/),
