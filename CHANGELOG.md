@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.3.0
+## 1.3.0 — 2026-12-15
 
 Five additions (sampled signal weights, weighted edge coverage, fixed population outcome laws,
 time-varying outcome laws and individual treatment effects), standardisation precision checks for
